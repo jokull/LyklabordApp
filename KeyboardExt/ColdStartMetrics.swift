@@ -47,9 +47,33 @@ final class AutocompleteColdStartTracker {
         let requestsCompletedBeforeStable: Int
         let outdatedResultsBeforeStable: Int
         let backlogDrainMs: Double
+        /// Wall time from process start (kernel `p_starttime`) to the
+        /// activation boundary, so the journal covers dyld, static
+        /// initialisers and UIKit before `viewDidLoad`, the span a
+        /// launch-time kill would land in. Only meaningful on the first
+        /// service of a process; nil when the kernel lookup failed.
+        var processStartToActivationMs: Double? = nil
+        /// `phys_footprint` of the extension process when the sample was
+        /// written, in MB (jetsam counts this number).
+        var footprintMBAtRecord: Double? = nil
 
         var isProcessCold: Bool { processServiceOrdinal == 1 }
     }
+
+    /// Process start as a `systemUptime` instant, read once from the kernel.
+    /// nil on failure (never throws into the activation path).
+    static let processStartedAtUptime: TimeInterval? = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        let startWall = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+        guard startWall > 0 else { return nil }
+        let elapsedSinceStart = Date().timeIntervalSince1970 - startWall
+        guard elapsedSinceStart >= 0, elapsedSinceStart < 24 * 3_600 else { return nil }
+        return ProcessInfo.processInfo.systemUptime - elapsedSinceStart
+    }()
 
     private let lock = NSLock()
     private let activationStartedAt: TimeInterval
@@ -157,7 +181,7 @@ final class AutocompleteColdStartTracker {
             let backlogDrainedAt
         else { return nil }
         didEmitMetrics = true
-        return Metrics(
+        var metrics = Metrics(
             processServiceOrdinal: processServiceOrdinal,
             activationToServiceCreationMs: milliseconds(activationStartedAt, serviceCreatedAt),
             activationToEngineReadyMs: milliseconds(activationStartedAt, engineReadyAt),
@@ -175,6 +199,10 @@ final class AutocompleteColdStartTracker {
             outdatedResultsBeforeStable: outdatedResultsBeforeStable,
             backlogDrainMs: max(milliseconds(engineReadyAt, backlogDrainedAt), 0)
         )
+        if processServiceOrdinal == 1, let started = Self.processStartedAtUptime {
+            metrics.processStartToActivationMs = milliseconds(started, activationStartedAt)
+        }
+        return metrics
     }
 
     private func milliseconds(_ start: TimeInterval, _ end: TimeInterval) -> Double {
@@ -208,6 +236,8 @@ final class AutocompleteColdStartRecorder {
 
     func record(_ metrics: AutocompleteColdStartTracker.Metrics) {
         let appGroupId = appGroupId
+        var metrics = metrics
+        metrics.footprintMBAtRecord = LyklabordAutocompleteService.memoryFootprintMB()
         // Everything beyond the dispatch enqueue happens after publication on
         // a separate utility queue: metadata lookup, JSON encoding, logging,
         // App Group resolution, and file I/O never delay the stable result.

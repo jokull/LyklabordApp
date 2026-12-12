@@ -35,6 +35,13 @@ swiftc KeyboardExt/ColdStartMetrics.swift tools/cold-start/tracker_tests.swift \
   /tmp/lyklabord-cold-start-tracker-tests
 ```
 
+Two observational fields were added on 2026-12-12 after a Developer build fell
+back to the system keyboard on roughly every second presentation with no crash
+report: `processStartToActivationMs` (kernel process start to the activation
+boundary, so dyld, static initialisers and UIKit before `viewDidLoad` are
+visible; first service of a process only) and `footprintMBAtRecord`
+(`phys_footprint` when the sample was written). Neither is gated yet.
+
 The hard gate requires 20 process-cold physical-device launches. Budgets live
 in `budget.json`. `activationToEngineReadyMs` includes controller and App Group
 setup before the service exists; `activationToServiceCreationMs` makes that

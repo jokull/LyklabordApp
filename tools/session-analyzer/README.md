@@ -289,6 +289,20 @@ a stubbed end-to-end vouch-upgrade check, and one real integration check
 (`test_greynir_real_integration`) that actually shells out to reynir on a
 known sentence — skipped cleanly, not failed, when `.venv` isn't set up.
 
+## Everyday capture friction report
+
+```sh
+python3 tools/session-analyzer/dogfood_friction.py tools/session-analyzer/sessions
+MIN_T=<unix ts> python3 tools/session-analyzer/dogfood_friction.py   # one build only
+```
+
+kb-only reconstruction over the everyday segments: every applied autocorrect
+is followed through the next passes (kept / backspaced into / retyped as the
+literal / retyped as something else), committed-then-retyped misses with
+whether the retyped word was in the bar, suggestion taps that only fixed
+spelling, defensive verbatim taps, deletion bursts, lane whiplash and slow
+passes. Output quotes typed text, so keep it local.
+
 ## Everyday developer capture and replay
 
 For local latency statistics and space/delete/rearm review cues:

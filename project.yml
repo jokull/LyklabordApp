@@ -7,13 +7,28 @@ options:
 
 configs:
   Debug: debug
-  Developer: debug
+  # Developer is a RELEASE-type configuration (optimised, no debug dylib,
+  # SwiftPM packages built -O) that additionally compiles the DEBUG +
+  # DEVELOPER_RECORDING conditions. A debug-type Developer build loaded a
+  # 10 MB LyklabordKeyboard.debug.dylib at -Onone on every extension launch
+  # and iOS silently fell back to the system keyboard on roughly every
+  # second presentation (no crash report: a launch-time kill). Keyboard
+  # extensions must launch well under a second; the recording build has to
+  # launch like the shipping one.
+  Developer: release
   Release: release
 
 settings:
   configs:
     Developer:
       SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG DEVELOPER_RECORDING"
+      SWIFT_OPTIMIZATION_LEVEL: "-O"
+      SWIFT_COMPILATION_MODE: wholemodule
+      ENABLE_DEBUG_DYLIB: NO
+      ENABLE_PREVIEWS: NO
+      # Keep symbolicated backtraces without a dSYM archive step.
+      DEBUG_INFORMATION_FORMAT: dwarf
+      VALIDATE_PRODUCT: NO
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
@@ -125,8 +140,8 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.solberg.lyklabord
         PRODUCT_NAME: Lyklabord
-        MARKETING_VERSION: "1.3"
-        CURRENT_PROJECT_VERSION: "28"
+        MARKETING_VERSION: "1.4"
+        CURRENT_PROJECT_VERSION: "29"
         # iPhone-only for v1 (iPad runs compatibility mode): the keyboard's
         # iPad layout is an uninvested surface — shipping it untested is a
         # review and reputation risk. Proper iPad support is a post-launch
@@ -268,10 +283,10 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.solberg.lyklabord.keyboard
         PRODUCT_NAME: LyklabordKeyboard
-        MARKETING_VERSION: "1.3"
+        MARKETING_VERSION: "1.4"
         # Keep in lockstep with the app target (App Store requires matching
         # short versions; CFBundleVersion now flows from this setting).
-        CURRENT_PROJECT_VERSION: "28"
+        CURRENT_PROJECT_VERSION: "29"
         # iPhone-only for v1 (iPad runs compatibility mode): the keyboard's
         # iPad layout is an uninvested surface — shipping it untested is a
         # review and reputation risk. Proper iPad support is a post-launch
