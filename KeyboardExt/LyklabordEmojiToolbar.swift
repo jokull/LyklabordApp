@@ -46,10 +46,19 @@ struct LyklabordToolbar<Standard: View>: View {
     /// tapping an emoji records a use, so a live `top(8)` re-sorted the row
     /// under the user's finger (bug report 2026-09-16).
     let frecencyEmojis: [String]
+    /// Text before the cursor at render time (main thread, read from the
+    /// proxy by the controller). The body re-evaluates on every autocomplete
+    /// publish, which follows each insertion, so the read is current.
+    var textBeforeCursor: () -> String = { "" }
 
     var body: some View {
         let all = autocompleteContext.suggestions
-        if all.isEmpty {
+        // The frecency row stays up while the field is empty OR holds only
+        // emoji (plus whitespace): a user starting a message with three
+        // hearts taps the same row three times instead of losing it to the
+        // prediction bar after the first heart (feedback 2026-12-12). The
+        // first letter or punctuation hands the bar back to the engine.
+        if all.isEmpty || Self.isEmojiOnly(textBeforeCursor()) {
             EmojiFrecencyRow(emojis: frecencyEmojis, actionHandler: actionHandler)
         } else {
             let plain = all.filter { $0.type != .emoji }
@@ -62,6 +71,25 @@ struct LyklabordToolbar<Standard: View>: View {
                 suggestions: Array(bar.prefix(3)) + emoji,
                 suggestionAction: suggestionAction
             )
+        }
+    }
+}
+
+extension LyklabordToolbar {
+    /// True when `text` is non-empty after trimming whitespace and every
+    /// remaining grapheme is an emoji (presentation emoji, modifier
+    /// sequences, keycaps and flags included; bare digits and `#` excluded).
+    static func isEmojiOnly(_ text: String) -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.allSatisfy { character in
+            let scalars = character.unicodeScalars
+            guard let first = scalars.first else { return false }
+            if scalars.contains(where: {
+                $0.properties.isEmojiPresentation || $0.properties.isEmojiModifier
+                    || $0 == "\u{FE0F}" || $0 == "\u{200D}"
+            }) { return true }
+            return first.properties.isEmoji && !first.isASCII
         }
     }
 }

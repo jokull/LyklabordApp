@@ -483,7 +483,10 @@ final class KeyboardViewController: KeyboardInputViewController {
                         actionHandler: controller.services.actionHandler,
                         suggestionAction: params.autocompleteAction,
                         standard: params.view,
-                        frecencyEmojis: self.frecencyEmojis
+                        frecencyEmojis: self.frecencyEmojis,
+                        textBeforeCursor: { [weak controller] in
+                            controller?.textDocumentProxy.documentContextBeforeInput ?? ""
+                        }
                     )
                 }
             )
