@@ -7,6 +7,45 @@ in `scores/history.jsonl`; behavioral contracts live in
 `Packages/TypeEngine/Scenarios/*.scenarios` (scenario comments cite sessions);
 architecture in `docs/adr/`. Newest first.
 
+## 2026-12-12 — Dogfood triage wave: fallback build shape, literal restore, learning without the app, engine policy
+
+- **Trigger**: 1,731 everyday-capture segments (66k passes, 1,963 applied
+  autocorrects) pulled off the iPhone, plus the device crash store, Jetsam
+  reports and the cold-start journal. Jökull's complaints: iOS falling back
+  to the system keyboard on roughly every second presentation; backspace
+  after an unwanted autocorrect not restoring the literal; learned literals
+  being corrected again days later; no eject on a learned literal.
+- **Fallback**: no crash report or Jetsam entry for the extension; the
+  journal shows the process relaunching within 3 s of a working
+  presentation. The Developer config was a debug-type config loading a
+  10 MB `-Onone` debug dylib per launch. Developer is now release-type with
+  the DEBUG + DEVELOPER_RECORDING conditions kept; the journal gains
+  `processStartToActivationMs` and `footprintMBAtRecord`. Confirmation
+  pending from the test days (unified log needs root on the Mac).
+- **Literal restore** (`revert.scenarios`): of 113 backspace reveals, 60
+  deleted into the corrected word and 4 tapped the slot. A second backspace
+  now performs one ledgered edit back to the literal; punctuation
+  attachment (34 cases) keeps working because the first backspace only
+  reveals. A literal revert is an explicit learn.
+- **Learning without the app**: the extension replays explicit events from
+  the uncompacted `learning-events.log` into the session overlay at
+  bootstrap and on presentation (`tjekkað` kept Dec 7, corrected Dec 9;
+  `klst` reverted Nov 24, corrected Dec 4). Verbatim/literal slots carry the
+  personal-learned flag so long-press eject works on them.
+- **Engine** (`tools/session-analyzer/dogfood_friction.py` report): split
+  half-word gate (Nevermind → Never ind, lausnefrir → laus efrir stay
+  bar-only); capitalised mid-sentence OOV tokens need ×2 margin for an
+  error-class rewrite (lone-candidate bar wired but disabled: 181 fires
+  for 3 false in the dev A/B); personal surfaces keep typed lowercase
+  casing (`tjekkaðu`); adjacent-slip yield on two-letter lexicon-valid
+  tokens in a strong lane (`oh` → `og`, 18 misses in a month).
+- **Gates**: scorecard dev false-ac 3.7% → 3.5%, ac-fired 64.4% → 63.5%,
+  safety slice unchanged, last-mile 6/6, bench 9.1 ms, core 170/170,
+  revert 8/8, dogfood 84/84, `swift test` green. Known pre-existing
+  failure: `stokklei` compound completion in compounds.scenarios.
+- **Release**: 1.4 (29). Developer build installed over USB for a multi-day
+  test before the TestFlight upload.
+
 ## 2026-10-13 — TestFlight 1.3 (28) publication
 
 - **Built from** `0bd53e1` (build bump on top of `981a97b`, the merge of PR
