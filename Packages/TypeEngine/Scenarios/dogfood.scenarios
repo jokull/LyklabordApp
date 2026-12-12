@@ -354,14 +354,16 @@ PERSONAL gret 3
 T "son minn eg gret "
 EXPECT_LAST_COMMIT grét
 
-SCENARIO OOV personal Miðeind keeps its learned capitalization (wave 26 guard)
-# The leading-cap artifact guard must not touch genuine proper nouns:
-# "miðeind" is rare in is.lex (z -2.49, far below the artifact bar), so
-# the learned surface restores byte-exactly — and the personal word stays
-# fully protected (no shadow: no acute twin exists).
+SCENARIO OOV personal Miðeind follows the typed casing on a lowercase completion
+# Wave 26 restored the learned cap here; the 2026-12 dogfood wave narrowed
+# that to RESTORATION matches (core: "mideind" → "Miðeind"). A completion
+# or error-class rewrite of an all-lowercase token keeps the typed casing
+# — "Get tjekkað" must not offer "Tjekkaðu", a cap iOS autocap supplied
+# at sentence starts — and the personal word stays fully protected.
 PERSONAL Miðeind 3
 T "vinn hjá miðein"
-EXPECT_CONTAINS Miðeind
+EXPECT_CONTAINS miðeind
+EXPECT_NOT_CONTAINS Miðeind
 T "d "
 EXPECT_LAST_COMMIT miðeind
 
@@ -966,3 +968,36 @@ TAP n 0 0
 EXPECT_NO_AUTOCORRECT
 T " "
 EXPECT_LAST_COMMIT thwn
+
+# ============================================================
+# Dogfood wave 2026-12 — split half-word discipline tracking cases.
+# ============================================================
+
+SCENARIO Nevermind is never split into a junk residue
+# Device fire: "Never ind" (the m consumed as the space, "ind" a junk
+# en.lex token). Headless the honest "Never mind" also appears and the
+# margin already holds; the half gate is what protects the device case.
+T "Nevermind"
+EXPECT_NO_AUTOCORRECT
+
+SCENARIO Haneda without a learned literal is still a lone-candidate fire (tracking)
+# See core "a kept literal protects a proper noun…": the policy ships the
+# ×2 mid-sentence-capital margin but no lone-candidate veto.
+T "Búinn að boarda Haneda"
+EXPECT_CONTAINS Handa
+
+SCENARIO Salaryman stays as typed
+T "Salaryman"
+EXPECT_NO_AUTOCORRECT
+
+SCENARIO whatsup split with a junk short half stays bar-only
+T "I dont know whatsup"
+EXPECT_NO_AUTOCORRECT
+
+SCENARIO honest space-miss splits keep firing
+T "Hvað þettaber"
+EXPECT_AUTOCORRECT þetta er
+
+SCENARIO lausnefrir still repairs to laus eftir
+T "Ertu lausnefrir"
+EXPECT_AUTOCORRECT laus eftir

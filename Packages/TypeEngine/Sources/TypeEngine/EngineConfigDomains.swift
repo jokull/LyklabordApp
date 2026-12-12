@@ -114,12 +114,17 @@ public struct ActionPolicyConfiguration: Sendable {
     public let vacuumAutoApplyEnabled: Bool
     public let vacuumAutoApplyMargin: Double
     public let properNounGuardEnabled: Bool
+    public let capitalizedMidSentenceMarginScale: Double
+    public let capitalizedMidSentenceLoneWinnerMinZ: Double
     public let closeCandidateGate: Double
     public let compoundLinkingRepairYieldEnabled: Bool
     public let edgeUndershootYieldEnabled: Bool
     public let edgeUndershootYieldMinPosterior: Double
+    public let adjacentSlipYieldEnabled: Bool
     public let splitAutocorrectMargin: Double
     public let splitAutoApplySingleWordCutoff: Double
+    public let splitHalfShortLengthMax: Int
+    public let splitHalfShortMinZ: Double
     public let restorationAutoApplyMargin: Double
     public let bigramMarginRelief: Double
     public let bigramMarginReliefMinLift: Double
@@ -152,12 +157,17 @@ public struct ActionPolicyConfiguration: Sendable {
         vacuumAutoApplyEnabled = config.vacuumAutoApplyEnabled
         vacuumAutoApplyMargin = config.vacuumAutoApplyMargin
         properNounGuardEnabled = config.properNounGuardEnabled
+        capitalizedMidSentenceMarginScale = config.capitalizedMidSentenceMarginScale
+        capitalizedMidSentenceLoneWinnerMinZ = config.capitalizedMidSentenceLoneWinnerMinZ
         closeCandidateGate = config.closeCandidateGate
         compoundLinkingRepairYieldEnabled = config.compoundLinkingRepairYieldEnabled
         edgeUndershootYieldEnabled = config.edgeUndershootYieldEnabled
         edgeUndershootYieldMinPosterior = config.edgeUndershootYieldMinPosterior
+        adjacentSlipYieldEnabled = config.adjacentSlipYieldEnabled
         splitAutocorrectMargin = config.splitAutocorrectMargin
         splitAutoApplySingleWordCutoff = config.splitAutoApplySingleWordCutoff
+        splitHalfShortLengthMax = config.splitHalfShortLengthMax
+        splitHalfShortMinZ = config.splitHalfShortMinZ
         restorationAutoApplyMargin = config.restorationAutoApplyMargin
         bigramMarginRelief = config.bigramMarginRelief
         bigramMarginReliefMinLift = config.bigramMarginReliefMinLift

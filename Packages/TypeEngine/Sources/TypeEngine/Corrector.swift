@@ -2560,6 +2560,26 @@ public struct Corrector {
     /// pair (`SpatialModel.edgeUndershootPairs`: typed p for ð, l for æ,
     /// æ for ö, m for þ). Pure shape test for the edge-undershoot
     /// protection yield — every lexical gate stays the caller's job.
+    /// Whether `candidate` is the typed token with exactly ONE character
+    /// replaced by a same-row neighbouring key (same grid row, one key
+    /// pitch apart). The adjacent-slip yield shape (see
+    /// `EngineConfig.adjacentSlipYieldEnabled`).
+    func isSingleAdjacentSlip(typedChars: [Character], candidate: String) -> Bool {
+        let candidateChars = Array(candidate)
+        guard candidateChars.count == typedChars.count else { return false }
+        var slips = 0
+        for (typed, intended) in zip(typedChars, candidateChars) where typed != intended {
+            guard let p = spatial.keyCenter(of: typed), let q = spatial.keyCenter(of: intended)
+            else { return false }
+            let delta = p - q
+            // Same row only: the staggered rows put the key directly below
+            // at 1.03, so the distance test alone would admit j→m.
+            guard delta.y == 0, abs(delta.x) <= 1.05 else { return false }
+            slips += 1
+        }
+        return slips == 1
+    }
+
     static func isSingleEdgeUndershoot(typedChars: [Character], candidate: String) -> Bool {
         let candidateChars = Array(candidate)
         guard candidateChars.count == typedChars.count else { return false }

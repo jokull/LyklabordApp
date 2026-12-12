@@ -310,12 +310,25 @@ final class PersonalVocabularyTests: XCTestCase {
         XCTAssertFalse(bar.contains { $0.text == "Hestur" }, "bar: \(bar.map(\.text))")
     }
 
-    func testLeadingCapSurfaceOfRareWordIsStillRestored() {
+    func testLeadingCapSurfaceOfRareWordIsRestoredOnRestorationOnly() {
         // Genuine proper nouns ("Miðeind": lowercase OOV in the fixtures)
-        // keep their learned capitalization.
+        // keep their learned capitalization when the candidate merely
+        // RESTORES the typed skeleton ("mideind" → "Miðeind").
         let e = engine(personal: FakePersonal(words: ["Miðeind": 6]))
-        let bar = e.suggestions(context: "og er", currentWord: "miðein", limit: 5)
-        XCTAssertTrue(bar.contains { $0.text == "Miðeind" }, "bar: \(bar.map(\.text))")
+        let restored = e.suggestions(context: "og er", currentWord: "mideind", limit: 5)
+        XCTAssertTrue(
+            restored.contains { $0.text == "Miðeind" }, "bar: \(restored.map(\.text))")
+        // A completion or rewrite of an all-lowercase token follows the
+        // typed casing (dogfood 2026-12: "Get tjekkað" offered "Tjekkaðu",
+        // a sentence-start autocap the model had learned as the surface).
+        let completed = e.suggestions(context: "og er", currentWord: "miðein", limit: 5)
+        XCTAssertTrue(
+            completed.contains { $0.text == "miðeind" }, "bar: \(completed.map(\.text))")
+        XCTAssertFalse(completed.contains { $0.text == "Miðeind" })
+        // The user's own cap is honored as before.
+        let typedCap = e.suggestions(context: "og er", currentWord: "Miðein", limit: 5)
+        XCTAssertTrue(
+            typedCap.contains { $0.text == "Miðeind" }, "bar: \(typedCap.map(\.text))")
     }
 
     func testAutocapArtifactLowercasedJudgments() {

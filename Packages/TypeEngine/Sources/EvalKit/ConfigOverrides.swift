@@ -65,6 +65,9 @@ public enum ConfigOverrides {
         "splitAutoApplySingleWordCutoff": { $0.splitAutoApplySingleWordCutoff = $1 },
         "splitInsertionHalfRepairMaxCost": { $0.splitInsertionHalfRepairMaxCost = $1 },
         "splitSaturatedHalfMinZ": { $0.splitSaturatedHalfMinZ = $1 },
+        "splitHalfShortMinZ": { $0.splitHalfShortMinZ = $1 },
+        "capitalizedMidSentenceMarginScale": { $0.capitalizedMidSentenceMarginScale = $1 },
+        "capitalizedMidSentenceLoneWinnerMinZ": { $0.capitalizedMidSentenceLoneWinnerMinZ = $1 },
         "dottedEscapeMinHalfZ": { $0.dottedEscapeMinHalfZ = $1 },
         "dottedEscapeAutoApplyMinHalfZ": { $0.dottedEscapeAutoApplyMinHalfZ = $1 },
         // Lane relaxation (accent restoration + EN possessive derivation)
@@ -169,6 +172,7 @@ public enum ConfigOverrides {
         "compoundLinkingRepairYieldEnabled": { $0.compoundLinkingRepairYieldEnabled = $1 },
         // Edge-undershoot yield ("ap" → "að", 2026-10-06)
         "edgeUndershootYieldEnabled": { $0.edgeUndershootYieldEnabled = $1 },
+        "adjacentSlipYieldEnabled": { $0.adjacentSlipYieldEnabled = $1 },
         // Centred-slip cap ("Hverbig" → "Hvernig", 2026-10-06)
         "tapCentredSlipCapEnabled": { $0.tapCentredSlipCapEnabled = $1 },
         "hyphenJoinRepairEnabled": { $0.hyphenJoinRepairEnabled = $1 },

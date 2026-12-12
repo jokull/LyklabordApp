@@ -1694,12 +1694,14 @@ EXPECT_NOT_CONTAINS fyrit
 # build and are pinned by DogfoodPolicyTests instead.
 # ============================================================
 
-SCENARIO capitalized mid-sentence OOV token with a lone candidate stays as typed
-# "Haneda" (airport) was autocorrected to "Handa" twice; the only
-# candidate had an infinite margin. A capital past a sentence start is
-# the proper-noun signal: offer, never fire on a lone candidate.
+SCENARIO a kept literal protects a proper noun the policy cannot tell from a typo
+# "Haneda" (airport) was autocorrected to "Handa" twice on device; the
+# user tapped the literal in between. Policy alone cannot separate it
+# from an honest "Handea" → "Handa" (dev A/B: a lone-candidate veto cost
+# 181 honest fires), so the explicit learn is what must stick — the
+# extension now replays uncompacted explicit events at bootstrap.
+PERSONAL_EXPLICIT Haneda
 T "Búinn að boarda Haneda"
-EXPECT_CONTAINS Handa
 EXPECT_NO_AUTOCORRECT
 T " "
 EXPECT_LAST_COMMIT Haneda
@@ -1720,3 +1722,29 @@ SCENARIO personal word keeps its cap when the user types the cap
 PERSONAL Tjekkaðu 3
 T "Get Tjekkað"
 EXPECT_TOP Tjekkaðu
+
+SCENARIO oh slips to og in an established Icelandic lane (adjacent-slip yield)
+# The single most frequent uncorrected dogfood miss (18 backspace-retypes
+# in a month, "og" offered every time): "oh" is frequency-table-only
+# (is.lex web noise, en.lex interjection), h sits one key right of g, and
+# the bigram "bíó og" vouches. Same gate stack as "ap" → "að".
+T "Fór í bíó oh"
+EXPECT_AUTOCORRECT og
+
+SCENARIO oh stays oh in an English lane
+T "I was like oh"
+EXPECT_TOP on
+EXPECT_NO_AUTOCORRECT
+
+SCENARIO oh stays oh at the neutral prior
+T "oh"
+EXPECT_NO_AUTOCORRECT
+
+SCENARIO eb slips to en in Icelandic
+T "þetta er eb"
+EXPECT_AUTOCORRECT en
+
+SCENARIO three-letter valid tokens never yield to a slip (vip stays vip)
+T "við erum í bíó vip"
+EXPECT_TOP við
+EXPECT_NO_AUTOCORRECT
