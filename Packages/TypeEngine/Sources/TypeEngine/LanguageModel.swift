@@ -321,6 +321,16 @@ public struct EngineConfig: Sendable {
     /// words. Owner decision 2026-10-06, accepting that "Ég ap" and
     /// "Hello Jón ap" (0.75) fire too.
     public var edgeUndershootYieldMinPosterior: Double = 0.7
+    /// Adjacent-slip yield (dogfood 2026-12: "oh" → "og" was the single
+    /// most frequent uncorrected miss, 18 backspace-retypes in a month, "og"
+    /// in the bar every time). The same shape as the edge-undershoot yield
+    /// — a SHORT frequency-table-only token, a BÍN-known headline winner
+    /// one substitution away, the triple gate at an established Icelandic
+    /// lane, every ordinary gate still deciding the fire — but the slip may
+    /// be onto ANY same-row neighbouring key (h→g, p→o, b→n), not only the
+    /// four recorded rightmost-column undershoots. Longer tokens never
+    /// yield (the valid-word rule's real-word territory).
+    public var adjacentSlipYieldEnabled = true
     /// Hyphen-join repair (wave 31, the missing-hyphen class — the single
     /// largest compound-adjacent error class in the iceErrorCorpus
     /// harvest): a space-miss split whose first half is a capitalized-
@@ -490,6 +500,24 @@ public struct EngineConfig: Sendable {
     /// context or after . ! ? …) keep every rule. Deliberately narrow: a
     /// blanket capitalized-token veto blocked 87% honest fixes on dev.
     public var properNounGuardEnabled = true
+    /// Capitalized MID-SENTENCE OOV token with an ERROR-class winner
+    /// (dogfood 2026-12: "boarda Haneda" → "Handa", "Salaryman"): the
+    /// leading capital past a sentence start is the proper-noun signal, so
+    /// the winner must beat the runner-up by this multiple of the ordinary
+    /// margin, and a LONE candidate (infinite margin, no runner-up to
+    /// measure against) must be headline vocabulary (calibrated z ≥
+    /// `capitalizedMidSentenceLoneWinnerMinZ`). Dev A/B 2026-12-12: the
+    /// ×2 margin removed 26 fires of which 7 were false (vs a 3.7% base
+    /// false rate) and ships; a lone-candidate veto removed 181 fires (3
+    /// false) and a z ≥ 0 lone bar 79 (0 false) — the corpus's
+    /// sentence-cased typos are overwhelmingly honest, so the lone bar
+    /// ships DISABLED (−∞) and the motivating "boarda Haneda" → "Handa"
+    /// (lone winner, z +0.77) is answered by persistent explicit learning
+    /// (the kept literal protects the word), not by policy. Sentence-
+    /// initial capitals, restoration-only winners ("Olafur" → "Ólafur")
+    /// and lowercase tokens keep every rule. 1.0 disables the scaling.
+    public var capitalizedMidSentenceMarginScale: Double = 2.0
+    public var capitalizedMidSentenceLoneWinnerMinZ: Double = -.infinity
 
     /// Fallback passes (shorter-prefix completions, splits, diacritic
     /// completions) run only when the best candidate found by the cheap
@@ -906,6 +934,19 @@ public struct EngineConfig: Sendable {
     /// edit from everything must not veto genuine splits like
     /// "helloworld").
     public var splitAutoApplySingleWordCutoff: Double = 2.5
+    /// Split half-word discipline (dogfood 2026-12: "Nevermind" →
+    /// "Never ind", "lausnefrir" → "laus efrir", "Salaryman" →
+    /// "Salary-an"): a substitution split that consumes a letter as the
+    /// space leaves a RESIDUE half, and the split margin alone cannot tell
+    /// "mind" from "ind". Every half of an auto-applied split must be
+    /// attested somewhere (frequency table, BÍN, or personal); a SHORT half
+    /// (≤ `splitHalfShortLengthMax` letters) must additionally clear the
+    /// calibrated typicality floor `splitHalfShortMinZ` — honest short
+    /// halves are function words far above it (en +2.85, og +3.33, it
+    /// +2.30, and +2.82), the residues sit below (ind −0.71, hut −0.11,
+    /// dam −0.12). Splits failing the discipline stay bar-only.
+    public var splitHalfShortLengthMax: Int = 3
+    public var splitHalfShortMinZ: Double = -0.5
 
     // --- Dotted-token space-miss escape (dogfood "sem.er"): the '.' key
     // sits directly right of the spacebar, so '.' is a space-adjacent miss

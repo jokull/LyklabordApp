@@ -310,6 +310,8 @@ func runScorecardCommand(_ args: [String]) {
                 "requestMaxThresholdMs": 120.0,
                 "backlogDrainThresholdMs": 100.0,
                 "actionP95ThresholdMs": 5.0,
+                "pacedCadenceMs": 50.0,
+                "pacedArmingDeadlineMs": 30.0,
             ] as [String: Any],
         ] as [String: Any],
         "pass": deterministicPass,

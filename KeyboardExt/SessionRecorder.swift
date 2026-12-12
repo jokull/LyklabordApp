@@ -1,3 +1,4 @@
+#if DEVELOPER_RECORDING && DEBUG
 //
 //  SessionRecorder.swift
 //  LyklabordKeyboard
@@ -8,34 +9,13 @@
 //  `suggestions()` pass — merged offline (tools/session-analyzer) against the
 //  app's authoritative full-text timeline to classify autocorrect misses.
 //
-//  ┌─ PRIVACY INVARIANTS (HARD — this is a recorder of raw typed text) ──────┐
-//  │ • OFF BY DEFAULT. Nothing is ever written unless the containing app has │
-//  │   armed a session (App Group flag `recording.sessionId`). One cheap     │
-//  │   flag check per pass; ZERO file/allocation overhead when disarmed.     │
-//  │ • ARMED STATE AUTO-EXPIRES. The app stamps `recording.armedUntil`; once │
-//  │   `now > armedUntil` (10-min window, bumped by app-side activity) this  │
-//  │   side treats itself as disarmed regardless of the session id. This is  │
-//  │   the belt on the residual risk that arming leaks past the app's pad.   │
-//  │ • NEVER records secure / URL / email / web-search fields, even when     │
-//  │   armed — same `fieldKind == .standard` gate as learning. The app's pad │
-//  │   is a plain TextEditor (standard); anything else is refused.           │
-//  │ • LOCAL ONLY. Writes to the App Group container's Documents/sessions/;  │
-//  │   never networked (the extension has no network code at all), only      │
-//  │   pulled by the developer over USB or exported by explicit user action. │
-//  │ • The learning event log is UNAFFECTED — this is a separate file with a │
-//  │   separate lifecycle; it never touches learning-events.log or the       │
-//  │   personal model.                                                       │
-//  │                                                                         │
-//  │ RESIDUAL RISK: the extension cannot identify the host app, so a caller  │
-//  │ that arms recording and then types in a *third-party* app would still   │
-//  │ be captured while the window is live. Mitigations, in order of force:   │
-//  │  (a) the app disarms the moment it leaves the foreground (scenePhase),  │
-//  │      so leaving the pad for another app stops capture almost instantly; │
-//  │  (b) the 10-minute auto-expiry above;                                   │
-//  │  (c) a persistent red recording indicator in the app;                   │
-//  │  (d) recording is a DEBUG / dev-signed-only affordance, never shipped   │
-//  │      to end users.                                                      │
-//  └─────────────────────────────────────────────────────────────────────────┘
+//  Compiled ONLY with DEVELOPER_RECORDING && DEBUG (Developer configuration).
+//  There are two explicit opt-ins: the foreground recording pad, or everyday
+//  developer capture across apps. Both exclude non-standard fields. Everyday
+//  capture is local-only, bounded to 160 characters before / 80 after the
+//  cursor, and rotates at 5 minutes / 4 MB with a rolling ~100 MB budget.
+//  Release and ordinary Debug binaries contain none of this recorder.
+//  The extension contains no networking or iCloud code.
 //
 
 import Foundation
@@ -79,6 +59,7 @@ final class SessionRecorder {
 
     // MARK: - Wiring
 
+    private static let fileQueue = DispatchQueue(label: "is.solberg.lyklabord.recording-files", qos: .utility)
     private let defaults: UserDefaults?
     /// `<container>/Documents/sessions`, or nil when no App Group container.
     private let sessionsDir: URL?
@@ -88,12 +69,52 @@ final class SessionRecorder {
     private(set) var isArmed = false
     private var currentSessionId: String?
     private var kbLogURL: URL?
+    /// Cleared for every pass, including excluded fields and disarmed capture.
+    private var lastRecordedEngineMs: Double?
 
     // MARK: - Buffers drained on each recorded pass
 
     private var pendingTaps: [(char: Character, dx: Double, dy: Double)] = []
     private var pendingBackspaces = 0
     private var pendingApplied: AppliedAction?
+
+    #if DEVELOPER_RECORDING && DEBUG
+    private var dogfoodSessionId: String?
+    private var dogfoodStartedAt = Date.distantPast
+    private var dogfoodBytes = 0
+    private var lastSurface: RecordingSurface?
+    #endif
+
+    struct RecordingSurface: Codable, Equatable {
+        struct Key: Codable, Equatable {
+            let label: String
+            let x: Double
+            let y: Double
+            let width: Double
+            let height: Double
+        }
+        let keys: [Key]
+        let keyboardType: String
+        let appearance: String
+        let afterCursor: String?
+        let selectedText: String?
+    }
+
+    private var surface: RecordingSurface?
+
+    func updateSurface(_ surface: RecordingSurface?) {
+        lastRecordedEngineMs = nil
+        self.surface = surface
+    }
+
+    /// Drop samples at the field boundary, before a subsequent standard pass.
+    func fieldDidChange() {
+        clearBuffers()
+        surface = nil
+        #if DEVELOPER_RECORDING && DEBUG
+        lastSurface = nil
+        #endif
+    }
 
     // MARK: - Init
 
@@ -150,17 +171,41 @@ final class SessionRecorder {
     ///   (not written as `null`) when nil — e.g. no session yet bootstrapped.
     func recordPass(
         window: String, fieldKind: FieldKind, suggestions: [Suggestion],
-        pIcelandic: Double? = nil
+        pIcelandic: Double? = nil, durationMs: Double? = nil
     ) {
+        lastRecordedEngineMs = nil
         refreshArmState()
         guard isArmed, fieldKind == .standard, let kbLogURL, let sid = currentSessionId else {
             clearBuffers()
             return
         }
+        #if DEVELOPER_RECORDING && DEBUG
+        let isDogfood = sid.hasPrefix("dogfood-")
+        // A fresh main-thread standard-field snapshot is a second sensitive-field gate.
+        guard !isDogfood || surface != nil else { clearBuffers(); return }
+        let surfaceChanged = surface?.keys != lastSurface?.keys
+            || surface?.keyboardType != lastSurface?.keyboardType
+            || surface?.appearance != lastSurface?.appearance
+        let recordedSurface = isDogfood && surfaceChanged ? surface : nil
+        let issues = [
+            pendingBackspaces >= 3 ? "backspace-burst" : nil,
+            (durationMs ?? 0) >= 50 ? "slow-pass" : nil,
+            { () -> String? in
+                switch pendingApplied {
+                case .staleSkip: return "stale-correction"
+                case .literalRevert: return "correction-rejected"
+                default: return nil
+                }
+            }(),
+        ].compactMap { $0 }
+        #else
+        let recordedSurface: RecordingSurface? = nil
+        let issues: [String] = []
+        #endif
         let record = KBRecord(
             t: Date().timeIntervalSince1970,
             sid: sid,
-            window: String(window.suffix(40)),
+            window: String(window.suffix(sid.hasPrefix("dogfood-") ? 160 : 40)),
             field: fieldKind.rawValue,
             bar: suggestions.map {
                 KBRecord.Bar(
@@ -173,9 +218,58 @@ final class SessionRecorder {
             applied: KBRecord.Applied(pendingApplied),
             taps: pendingTaps.map { KBRecord.Tap(c: String($0.char), dx: $0.dx, dy: $0.dy) },
             backspaces: pendingBackspaces,
-            pIS: pIcelandic.map { (($0 * 1000).rounded()) / 1000 })
+            pIS: pIcelandic.map { (($0 * 1000).rounded()) / 1000 },
+            buildID: Self.buildID, durationMs: durationMs,
+            surface: recordedSurface, issues: issues,
+            afterCursor: surface?.afterCursor, selectedText: surface?.selectedText)
+        #if DEVELOPER_RECORDING && DEBUG
+        lastSurface = surface
+        #endif
         clearBuffers()
         append(record, to: kbLogURL)
+        lastRecordedEngineMs = durationMs
+    }
+
+    /// Called on the engine queue after the full bridge/learning path. The
+    /// observer captures scalars and a URL only; writing/encoding stays off
+    /// the publication thread. Eligibility comes from the just-recorded pass.
+    func deliveryObserver(serviceStartedAt: TimeInterval, preparedAt: TimeInterval,
+                          dequeuedAt: TimeInterval, completedAt: TimeInterval,
+                          armed: Bool) -> ((Bool, TimeInterval?) -> Void)? {
+        guard let engineMs = lastRecordedEngineMs, let sessionsDir else { return nil }
+        let url = sessionsDir.deletingLastPathComponent()
+            .appendingPathComponent("diagnostics/autocomplete-latency.jsonl")
+        let buildID = Self.buildID
+        return { published, requestedAt in
+            let deliveredAt = ProcessInfo.processInfo.systemUptime
+            let sample = AutocompleteTimingSample(
+                buildID: buildID, published: published, armed: armed,
+                requestedAt: requestedAt, serviceStartedAt: serviceStartedAt,
+                preparedAt: preparedAt, dequeuedAt: dequeuedAt, engineMs: engineMs,
+                completedAt: completedAt, deliveredAt: deliveredAt)
+            Self.fileQueue.async {
+                guard var data = try? JSONEncoder().encode(sample) else { return }
+                data.append(0x0a)
+                let fm = FileManager.default
+                try? fm.createDirectory(at: url.deletingLastPathComponent(),
+                                        withIntermediateDirectories: true)
+                // Independent bounded journal: timing does not enlarge raw
+                // session exports, and older builds cannot grow it forever.
+                if let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+                   size >= 1024 * 1024 {
+                    // Keep the most recent half rather than rereading typed text.
+                    if let old = try? String(contentsOf: url, encoding: .utf8) {
+                        let retained = old.split(separator: "\n").suffix(512).joined(separator: "\n") + "\n"
+                        try? Data(retained.utf8).write(to: url, options: .atomic)
+                    }
+                }
+                if !fm.fileExists(atPath: url.path) { fm.createFile(atPath: url.path, contents: nil) }
+                guard let handle = try? FileHandle(forWritingTo: url) else { return }
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: data)
+            }
+        }
     }
 
     private func clearBuffers() {
@@ -194,6 +288,28 @@ final class SessionRecorder {
             isArmed = false
             return
         }
+        #if DEVELOPER_RECORDING && DEBUG
+        // A separate developer opt-in; studio's foreground/expiry contract stays intact.
+        if defaults.bool(forKey: "is.solberg.lyklabord.dev.dogfood.enabled"),
+            defaults.double(forKey: Self.armedUntilKey) <= Date().timeIntervalSince1970 {
+            let now = Date()
+            if dogfoodSessionId == nil || now.timeIntervalSince(dogfoodStartedAt) >= 300
+                || dogfoodBytes >= 4 * 1024 * 1024 {
+                dogfoodStartedAt = now
+                dogfoodSessionId = "dogfood-\(Int(now.timeIntervalSince1970))-\(UUID().uuidString)"
+                dogfoodBytes = 0
+                lastSurface = nil
+                Self.fileQueue.async { Self.pruneDogfoodFiles(in: sessionsDir) }
+            }
+            isArmed = true
+            currentSessionId = dogfoodSessionId
+            if let dogfoodSessionId {
+                kbLogURL = sessionsDir.appendingPathComponent("\(dogfoodSessionId)-kb.jsonl")
+            }
+            return
+        }
+        dogfoodSessionId = nil
+        #endif
         guard let sid = defaults.string(forKey: Self.sessionIdKey), !sid.isEmpty else {
             isArmed = false
             currentSessionId = nil
@@ -213,21 +329,54 @@ final class SessionRecorder {
         }
     }
 
+    static var buildID: String {
+        "\(BuildInfo.engineCommit)@\(BuildInfo.buildTimestamp)"
+    }
+
+    #if DEVELOPER_RECORDING && DEBUG
+    /// Rolling 100 MB budget, applied when starting each bounded segment.
+    private static func pruneDogfoodFiles(in directory: URL) {
+        let fm = FileManager.default
+        let files = (try? fm.contentsOfDirectory(at: directory,
+            includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey])) ?? []
+        let recordings = files.filter {
+            $0.lastPathComponent.hasPrefix("dogfood-") && $0.lastPathComponent.hasSuffix("-kb.jsonl")
+        }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+        var total = 0
+        for file in recordings {
+            total += (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+            if total > 96 * 1024 * 1024 { try? fm.removeItem(at: file) }
+        }
+    }
+    #endif
+
     // MARK: - Append
 
     private func append(_ record: KBRecord, to url: URL) {
         guard var data = try? JSONEncoder().encode(record) else { return }
         data.append(0x0A)  // newline (JSONL)
-        let fm = FileManager.default
-        try? fm.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil)
+        #if DEVELOPER_RECORDING && DEBUG
+        dogfoodBytes += data.count
+        #endif
+        let payload = data
+        let write = {
+            let fm = FileManager.default
+            try? fm.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil)
+            }
+            guard let handle = try? FileHandle(forWritingTo: url) else { return }
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: payload)
         }
-        guard let handle = try? FileHandle(forWritingTo: url) else { return }
-        defer { try? handle.close() }
-        _ = try? handle.seekToEnd()
-        try? handle.write(contentsOf: data)
+        if url.lastPathComponent.hasPrefix("dogfood-") {
+            Self.fileQueue.async(execute: write)
+        } else {
+            // Preserve the studio's existing flush-before-export behavior.
+            write()
+        }
     }
 }
 
@@ -250,6 +399,12 @@ private struct KBRecord: Encodable {
     /// construction, verified by reading `analyze.py` (read-only, not
     /// touched by this change).
     let pIS: Double?
+    let buildID: String
+    let durationMs: Double?
+    let surface: SessionRecorder.RecordingSurface?
+    let issues: [String]
+    let afterCursor: String?
+    let selectedText: String?
 
     struct Bar: Encodable {
         let text: String
@@ -280,3 +435,5 @@ private struct KBRecord: Encodable {
         }
     }
 }
+
+#endif

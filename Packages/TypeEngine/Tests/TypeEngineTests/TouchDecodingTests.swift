@@ -205,6 +205,18 @@ final class TouchDecodingTests: XCTestCase {
 
     // MARK: - Margin veto curve
 
+    func testAdjacentTranspositionDoesNotTreatTapsAsTwoSubstitutions() {
+        let corrector = holeHomeCorrector()
+        XCTAssertEqual(corrector.tapVetoFactor(
+            typedChars: Array("teh"), candidate: "the", perTap: provider("teh")), 1)
+        // The exception needs exactly one adjacent swap. Two substitutions,
+        // a non-adjacent swap, and a swap plus another edit keep their veto.
+        for (typed, candidate) in [("cat", "car"), ("abc", "cba"), ("abxy", "bayx")] {
+            XCTAssertGreaterThan(corrector.tapVetoFactor(
+                typedChars: Array(typed), candidate: candidate, perTap: provider(typed)), 1)
+        }
+    }
+
     func testVetoFactorAggregatesOnlyContradictedPositions() {
         let corrector = holeHomeCorrector()
         let typed = Array("hoke")

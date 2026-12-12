@@ -12,6 +12,35 @@ import XCTest
 final class AutocompleteContextTests: XCTestCase {
 
     let context = AutocompleteContext()
+
+    func testDeliveryObserverRunsAfterMainQueuePublication() async {
+        let delivered = expectation(description: "published")
+        let result = Autocomplete.ServiceResult(
+            inputText: "teh", suggestions: [.init(text: "the", type: .autocorrect)],
+            onDelivery: { published, requestedAt in
+                XCTAssertTrue(Thread.isMainThread)
+                XCTAssertTrue(published)
+                XCTAssertEqual(requestedAt, 42)
+                XCTAssertEqual(self.context.suggestionsFromService.first?.text, "the")
+                delivered.fulfill()
+            })
+        context.update(with: result, requestedAt: 42)
+        await fulfillment(of: [delivered], timeout: 2)
+    }
+
+    func testOutdatedResultReportsDiscardWithoutPublishing() {
+        context.suggestionsFromService = [.init(text: "current", type: .regular)]
+        var deliveries = 0
+        context.update(with: .init(
+            inputText: "old", suggestions: [.init(text: "old", type: .autocorrect)],
+            isOutdated: true, onDelivery: { published, requestedAt in
+                XCTAssertFalse(published)
+                XCTAssertNil(requestedAt)
+                deliveries += 1
+            }))
+        XCTAssertEqual(deliveries, 1)
+        XCTAssertEqual(context.suggestionsFromService.first?.text, "current")
+    }
     
     func testCanBeUpdatedWithAutocompleteServiceResult() async {
         context.isLoading = true

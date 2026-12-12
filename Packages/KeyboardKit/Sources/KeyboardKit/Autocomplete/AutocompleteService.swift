@@ -80,10 +80,11 @@ public extension AutocompleteService {
         _ text: String,
         updating context: AutocompleteContext
     ) {
+        let requestedAt = ProcessInfo.processInfo.systemUptime
         Task {
             do {
                 let result = try await autocomplete(text)
-                context.update(with: result)
+                context.update(with: result, requestedAt: requestedAt)
             } catch {
                 context.update(with: error)
             }

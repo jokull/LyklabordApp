@@ -112,7 +112,9 @@ extension Corrector {
                 typedChars.count <= action.autocorrectShortLengthMax,
                 deliberate.isEmpty, !capitalizedMidSentence, !input.typedHasInteriorUppercase,
                 best.cost.errorOps == 1, best.cost.restorationOps == 0,
-                Self.isSingleEdgeUndershoot(typedChars: typedChars, candidate: best.word),
+                Self.isSingleEdgeUndershoot(typedChars: typedChars, candidate: best.word)
+                    || (action.adjacentSlipYieldEnabled
+                        && isSingleAdjacentSlip(typedChars: typedChars, candidate: best.word)),
                 let morphology = model.morphology,
                 !morphology.isKnown(typed), morphology.isKnown(best.word),
                 !model.isPersonalProtected(typed), !model.isPersonalTombstoned(typed)
@@ -131,9 +133,12 @@ extension Corrector {
                     pIcelandic: pIcelandic,
                     trace: trace)
                 edgeYield = laneOK && tripleOK
+                let slipKind =
+                    Self.isSingleEdgeUndershoot(typedChars: typedChars, candidate: best.word)
+                    ? "edge-undershoot" : "adjacent-key slip"
                 trace?.note(
                     "typed \"\(typed)\" is valid by frequency-table attestation only (no BÍN"
-                        + " reading); winner \"\(best.word)\" is one edge-undershoot"
+                        + " reading); winner \"\(best.word)\" is one \(slipKind)"
                         + " substitution away -> valid-word protection "
                         + (edgeYield ? "YIELDS to the ordinary gates" : "HOLDS"))
             }
@@ -209,7 +214,47 @@ extension Corrector {
                             + " > cutoff \(action.splitAutoApplySingleWordCutoff)",
                         pass: noSingleRepair)
                 }
-                autocorrect = marginOK && noSingleRepair
+                // Half-word discipline (dogfood 2026-12, "Nevermind" →
+                // "Never ind"): a substitution split spends one typed letter
+                // as the space, and the residue half can be junk the margin
+                // cannot see. Every half must be attested somewhere (lexicon
+                // frequency table, BÍN, or personal); a SHORT half must also
+                // clear the calibrated typicality floor — see
+                // `splitHalfShortMinZ`. Hyphen-join renders ("Gucci-buxurnar")
+                // are the same hypothesis in another spelling, so halves are
+                // read across both separators.
+                var halvesOK = true
+                var halvesNote: [String] = []
+                for half in best.word.split(whereSeparator: { $0 == " " || $0 == "-" }) {
+                    let halfWord = String(half)
+                    let lowered = halfWord.lowercased()
+                    if model.isPersonalValid(halfWord) || model.isPersonalValid(lowered) {
+                        halvesNote.append("\(halfWord)=personal")
+                        continue
+                    }
+                    let typicality = attestedTypicality(of: lowered)
+                    let binKnown = model.morphology?.isKnown(lowered) == true
+                    let short = halfWord.count <= action.splitHalfShortLengthMax
+                    let ok: Bool
+                    if let typicality {
+                        ok = !short || typicality >= action.splitHalfShortMinZ
+                        halvesNote.append(
+                            "\(halfWord) z \(String(format: "%+.2f", typicality))"
+                                + (short ? " (short, floor \(action.splitHalfShortMinZ))" : ""))
+                    } else {
+                        ok = binKnown && !short
+                        halvesNote.append(
+                            "\(halfWord) " + (binKnown ? "BÍN-only" : "unattested")
+                                + (short ? " short" : ""))
+                    }
+                    if !ok { halvesOK = false }
+                }
+                trace?.gate(
+                    "splitHalves",
+                    "every half attested; short halves above the typicality floor: "
+                        + halvesNote.joined(separator: ", "),
+                    pass: halvesOK)
+                autocorrect = marginOK && noSingleRepair && halvesOK
             } else if preconditionsOK, !effectiveProtected {
                 // Single-word auto-apply additionally requires the winner to
                 // be typical vocabulary (attested at z ≥ autocorrectMinZ;
@@ -364,7 +409,34 @@ extension Corrector {
                 if bigramRelief {
                     requiredMargin *= action.bigramMarginRelief
                 }
+                // Capitalized mid-sentence OOV token with an error-class
+                // winner (dogfood 2026-12: "boarda Haneda" → "Handa"): the
+                // capital past a sentence start is the proper-noun signal.
+                // Such a winner must beat the runner-up by a scaled margin,
+                // and a LONE candidate (infinite margin) must be headline
+                // vocabulary — see `capitalizedMidSentenceLoneWinnerMinZ`
+                // for the dev A/B behind that. Restoration-only winners keep firing
+                // ("Olafur" → "Ólafur" is lazy input, not a name guess).
+                let properNounShape =
+                    action.properNounGuardEnabled && capitalizedMidSentence
+                    && !best.cost.isRestorationOnly
+                if properNounShape {
+                    requiredMargin *= action.capitalizedMidSentenceMarginScale
+                }
                 var marginOK = margin >= requiredMargin * tapMarginFactor
+                let loneCapitalizedWinner =
+                    properNounShape && scored.count < 2
+                    && typicality < action.capitalizedMidSentenceLoneWinnerMinZ
+                if loneCapitalizedWinner { marginOK = false }
+                if let trace, properNounShape {
+                    trace.gate(
+                        "capitalizedMidSentence",
+                        "capitalized past a sentence start: margin x\(action.capitalizedMidSentenceMarginScale)"
+                            + (loneCapitalizedWinner
+                                ? "; lone candidate below the headline bar (z \(String(format: "%+.3f", typicality)) < \(action.capitalizedMidSentenceLoneWinnerMinZ)) never fires"
+                                : ""),
+                        pass: !loneCapitalizedWinner)
+                }
                 var typicalityOK = typicality >= minZ || foldedMorphologyArming
                 // Vacuum auto-apply (dogfood "stökklrikanum" wave): a
                 // BÍN-valid winner below the typicality floor may still

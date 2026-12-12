@@ -7,6 +7,79 @@ in `scores/history.jsonl`; behavioral contracts live in
 `Packages/TypeEngine/Scenarios/*.scenarios` (scenario comments cite sessions);
 architecture in `docs/adr/`. Newest first.
 
+## 2026-12-12 — Dogfood triage wave: fallback build shape, literal restore, learning without the app, engine policy
+
+- **Trigger**: 1,731 everyday-capture segments (66k passes, 1,963 applied
+  autocorrects) pulled off the iPhone, plus the device crash store, Jetsam
+  reports and the cold-start journal. Jökull's complaints: iOS falling back
+  to the system keyboard on roughly every second presentation; backspace
+  after an unwanted autocorrect not restoring the literal; learned literals
+  being corrected again days later; no eject on a learned literal.
+- **Fallback — cause found the same day**: no crash report or Jetsam entry
+  for the extension; the journal showed the process relaunching within 3 s
+  of a working presentation. The first suspect was the debug-type Developer
+  config (10 MB `-Onone` debug dylib per launch); Developer is now
+  release-type with the DEBUG + DEVELOPER_RECORDING conditions kept, and the
+  journal gained `processStartToActivationMs` and `footprintMBAtRecord`.
+  The new fields on build 29 then showed the real mechanism: phys_footprint
+  25 → 44 → 53 → 55 → 64 MB across six presentations in one process, then a
+  cold relaunch 4 s later — a memory kill at the keyboard-extension limit.
+  Every presentation (new controller per host field) built its own
+  `TypeEngine`, curated vocabulary and emoji index, and the previous ones
+  were not released. The engine, its serial queue, the curated vocabulary
+  and the emoji index are now process-shared (one bootstrap per process;
+  sessions stay per controller); `deinit` probes on the controller and the
+  service log through `is.solberg.lyklabord` so a retained controller is
+  visible in the unified log. Process-start-to-activation measured
+  200–460 ms, so launch time alone was not the kill. With the engine shared
+  the footprint STILL climbed (22 → 35 → 48 → 54 MB, no deinit event in
+  the new lifecycle journal), so the controllers were retained: the
+  keyboard view builder's nested closures (toolbar, emoji keyboard,
+  beginSearch, eject affordance) captured the builder's strong `controller`
+  parameter, SwiftUI keeps those closures alive with the hosted view tree,
+  and the controller owns that tree. Found with lldb `ptr_refs` in the
+  simulator (14 live services after 13 presentations); fixed by aliasing
+  the controller as unowned in the builder. After: controller and service
+  deinit within 15 ms of dismissal, footprint flat. Same symptom as
+  KeyboardKit issue #697, never fixed upstream.
+- **Literal restore** (`revert.scenarios`): of 113 backspace reveals, 60
+  deleted into the corrected word and 4 tapped the slot. A second backspace
+  now performs one ledgered edit back to the literal; punctuation
+  attachment (34 cases) keeps working because the first backspace only
+  reveals. A literal revert is an explicit learn.
+- **Learning without the app**: the extension replays explicit events from
+  the uncompacted `learning-events.log` into the session overlay at
+  bootstrap and on presentation (`tjekkað` kept Dec 7, corrected Dec 9;
+  `klst` reverted Nov 24, corrected Dec 4). Verbatim/literal slots carry the
+  personal-learned flag so long-press eject works on them.
+- **Engine** (`tools/session-analyzer/dogfood_friction.py` report): split
+  half-word gate (Nevermind → Never ind, lausnefrir → laus efrir stay
+  bar-only); capitalised mid-sentence OOV tokens need ×2 margin for an
+  error-class rewrite (lone-candidate bar wired but disabled: 181 fires
+  for 3 false in the dev A/B); personal surfaces keep typed lowercase
+  casing (`tjekkaðu`); adjacent-slip yield on two-letter lexicon-valid
+  tokens in a strong lane (`oh` → `og`, 18 misses in a month).
+- **Gates**: scorecard dev false-ac 3.7% → 3.5%, ac-fired 64.4% → 63.5%,
+  safety slice unchanged, last-mile 6/6, bench 9.1 ms, core 170/170,
+  revert 8/8, dogfood 84/84, `swift test` green. Known pre-existing
+  failure: `stokklei` compound completion in compounds.scenarios.
+- **Release**: 1.4 (29). Developer build installed over USB for a multi-day
+  test. TestFlight 1.4 (29) uploaded from `8e38c3a` (before the frecency
+  emoji-row fix), IPA SHA-256
+  `6f1c30adab3770ac8cc545532f8f49a24f873d5cb1670c69b1cfba9e1c89b2d3`,
+  processed `VALID`, encryption exempt, build ID
+  `b763684b-5ae5-4aa1-ba20-7fc3e2d5baeb`, internal group Innri prófun only.
+  TestFlight 1.4 (30) from `85268a5` (leak fix, shared engine, emoji row),
+  IPA SHA-256
+  `31601a4d8530eb3da769e1d37dbf74d2536676cce2ecf2999da5f0b0a1958ebb`,
+  processed `VALID`, build ID `585d62f1-9bdc-40b3-8080-a4f9557de523`,
+  internal group. App Store version 1.4 created with build 30 and
+  submitted for review on 2026-12-12, submission
+  `e511db23-80a4-40f7-a068-9e2f93c54447`, `WAITING_FOR_REVIEW`. On-device
+  confirmation before submission: nine presentations in one process,
+  controller and service deinit after every dismissal, footprint 25–31 MB,
+  warm activation-to-engine-ready 2–3 ms.
+
 ## 2026-10-13 — TestFlight 1.3 (28) publication
 
 - **Built from** `0bd53e1` (build bump on top of `981a97b`, the merge of PR

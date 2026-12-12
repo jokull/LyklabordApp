@@ -1,0 +1,76 @@
+# revert.scenarios — literal restore after an unwanted autocorrect.
+#
+# Run:  swift run -c release type-repl run Scenarios/revert.scenarios
+#
+# 2026-12 dogfood: of 113 autocorrects whose trailing space was backspaced
+# away, 60 kept deleting into the corrected word and only 4 tapped the
+# reserved literal slot (34 were attaching punctuation). The first backspace
+# still only REVEALS the corrected word (punctuation attachment keeps
+# working); a SECOND backspace while the slot is showing replaces the whole
+# corrected phrase with the byte-exact literal in one edit. A third
+# backspace deletes into the literal normally, and the restored literal is
+# never re-corrected by the following delimiter.
+
+LIMIT 5
+
+SCENARIO first backspace reveals the correction and offers the literal
+T "teh "
+EXPECT_BUFFER "the "
+BACKSPACE
+EXPECT_BUFFER "the"
+EXPECT_VERBATIM teh
+
+SCENARIO second backspace restores the literal in one edit
+T "teh "
+BACKSPACE
+BACKSPACE
+EXPECT_BUFFER "teh"
+EXPECT_VERBATIM teh
+EXPECT_NO_AUTOCORRECT the
+
+SCENARIO restored literal commits as typed on the next space
+T "teh "
+BACKSPACE
+BACKSPACE
+T " "
+EXPECT_BUFFER "teh "
+EXPECT_LAST_COMMIT teh
+
+SCENARIO third backspace is an ordinary delete
+T "teh "
+BACKSPACE
+BACKSPACE
+BACKSPACE
+EXPECT_BUFFER "te"
+
+SCENARIO punctuation attachment after the reveal is unaffected
+T "teh "
+BACKSPACE
+T "."
+EXPECT_BUFFER "the."
+
+SCENARIO restore replaces a whole missed-space split phrase
+T "Er þaðekki "
+EXPECT_BUFFER "Er það ekki "
+BACKSPACE
+BACKSPACE
+EXPECT_BUFFER "Er þaðekki"
+
+SCENARIO restored literal is learned for the session
+T "teh "
+EXPECT_BUFFER "the "
+BACKSPACE
+BACKSPACE
+EXPECT_BUFFER "teh"
+EXPECT_VERBATIM teh
+EXPECT_PERSONAL_LEARNED teh
+T " "
+EXPECT_BUFFER "teh "
+EXPECT_LAST_COMMIT teh
+
+SCENARIO learned literal in the verbatim slot can be ejected by long-press
+LEARN kozy
+T kozy
+EXPECT_VERBATIM kozy
+EJECT kozy
+EXPECT_NOT_PERSONAL_LEARNED kozy

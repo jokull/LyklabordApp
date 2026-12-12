@@ -21,7 +21,7 @@ import TypeEngine
 //   --no-morph       skip BÍN morphology
 //   --no-inflect     skip the Stage-B inflection artifacts (paradigms.bin +
 //                    governors.json.gz) — the frequency-only baseline engine
-//   --limit <n>      suggestion bar size    (default 5; bench default 3 = extension)
+//   --limit <n>      suggestion bar size    (default 5; bench default 4 = extension)
 //   --config <p>     EngineConfig overrides JSON (same keys as
 //                    `type-eval ab --config`) — A/B a scenario suite or a
 //                    REPL session against a knob
@@ -165,8 +165,8 @@ case "run":
     exit(Int32(runner.run(fileAt: arguments[1])))
 
 case "bench":
-    // Default limit 3 = what the extension requests per keystroke.
-    Bench(engine: engine).run(limit: limitOverride ?? 3)
+    // Four engine slots: armed spacebar plus three visible toolbar slots.
+    Bench(engine: engine).run(limit: limitOverride ?? 4)
 
 case "last-mile":
     exit(Int32(TimedLastMileRunner(engine: engine).run()))

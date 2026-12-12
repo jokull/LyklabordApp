@@ -162,7 +162,17 @@ final class Typist {
     func pressBackspace(_ count: Int = 1) {
         for _ in 0..<count {
             let ledgerBefore = proxy.trueContextBeforeInput
-            proxy.deleteBackward()
+            // Second backspace on a revealed autocorrect restores the literal
+            // (mirrors the extension action handler: the session's armed
+            // literal-revert memo turns this backspace into one replace edit
+            // instead of a one-character delete).
+            if session.hasArmedLiteralRevert, let restore = session.backspaceLiteralRestore() {
+                lastRevert = restore
+                for _ in 0..<restore.deleteCount { proxy.deleteBackward() }
+                proxy.insertText(restore.text)
+            } else {
+                proxy.deleteBackward()
+            }
             session.noteSelfEdit(before: ledgerBefore, after: proxy.trueContextBeforeInput)
             refresh()
         }

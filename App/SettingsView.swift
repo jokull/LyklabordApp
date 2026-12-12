@@ -35,24 +35,6 @@ struct SettingsView: View {
     @State private var isDeletingAll = false
     @State private var deleteAllMessage: String?
 
-    // Recording Studio is available to internal development builds and
-    // TestFlight testers. App Store builds retain the hidden developer
-    // affordance, rather than exposing a typed-data recorder to everyone.
-    @State private var devModeRevealed = false
-    private var isDebugBuild: Bool {
-        #if DEBUG
-        return true
-        #else
-        return false
-        #endif
-    }
-    private var isTestFlightBuild: Bool {
-        Bundle.main.appStoreReceiptURL?.lastPathComponent == "sandboxReceipt"
-    }
-    private var showsDeveloperSection: Bool {
-        isDebugBuild || isTestFlightBuild || devModeRevealed
-    }
-
     /// Backed by the App Group's shared `UserDefaults` suite (not the
     /// standard suite) so the keyboard extension can read the same value in
     /// a later wave. See `AppModel.spacebarModeDefaultsKey` for the key and
@@ -95,9 +77,9 @@ struct SettingsView: View {
                 dataSection
                 fullAccessSection
                 aboutSection
-                if showsDeveloperSection {
-                    developerSection
-                }
+                #if DEVELOPER_RECORDING && DEBUG
+                developerSection
+                #endif
             }
             .navigationTitle(Strings.Settings.navigationTitle)
             .sheet(isPresented: $showingPaywall) {
@@ -435,9 +417,7 @@ struct SettingsView: View {
         }
     }
 
-    /// App version row. Doubles as the hidden affordance that reveals
-    /// Þróunarhamur on dev-signed release builds (long-press) — in DEBUG the
-    /// section is already visible, so this is a no-op there.
+    /// App version. Recording has no hidden production unlock.
     private var versionRow: some View {
         HStack {
             Text("Útgáfa")
@@ -446,9 +426,6 @@ struct SettingsView: View {
                 .foregroundStyle(.secondary)
         }
         .contentShape(Rectangle())
-        .onLongPressGesture(minimumDuration: 1.5) {
-            devModeRevealed = true
-        }
     }
 
     private var appVersion: String {
@@ -457,10 +434,23 @@ struct SettingsView: View {
         return "\(v) (\(b))"
     }
 
+    #if DEVELOPER_RECORDING && DEBUG
+    @AppStorage("is.solberg.lyklabord.dev.dogfood.enabled",
+        store: UserDefaults(suiteName: AppModel.appGroupIdentifier))
+    private var dogfoodRecordingEnabled = false
+    #endif
+
     // MARK: - Þróunarhamur (dev-mode session recorder)
 
+    #if DEVELOPER_RECORDING && DEBUG
     private var developerSection: some View {
         Section {
+            #if DEVELOPER_RECORDING && DEBUG
+            Toggle("Record everyday typing", isOn: $dogfoodRecordingEnabled)
+            Text("Developer build only · Records text and keyboard state across apps. Password, URL, email and search fields are excluded. Local files rotate every 5 minutes or 4 MB, with a rolling 100 MB budget. Open Recording Studio to share or delete recordings.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            #endif
             NavigationLink {
                 RecordingPadView()
             } label: {
@@ -481,6 +471,8 @@ struct SettingsView: View {
             Text(Strings.Developer.sectionFooter)
         }
     }
+
+    #endif
 
     private func linkRow(title: String, detail: String, systemImage: String) -> some View {
         HStack(alignment: .top, spacing: 12) {

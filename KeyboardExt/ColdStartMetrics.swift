@@ -47,9 +47,36 @@ final class AutocompleteColdStartTracker {
         let requestsCompletedBeforeStable: Int
         let outdatedResultsBeforeStable: Int
         let backlogDrainMs: Double
+        /// Wall time from process start (kernel `p_starttime`) to the
+        /// activation boundary, so the journal covers dyld, static
+        /// initialisers and UIKit before `viewDidLoad`, the span a
+        /// launch-time kill would land in. Only meaningful on the first
+        /// service of a process; nil when the kernel lookup failed.
+        var processStartToActivationMs: Double? = nil
+        /// `phys_footprint` of the extension process when the sample was
+        /// written, in MB (jetsam counts this number).
+        var footprintMBAtRecord: Double? = nil
 
         var isProcessCold: Bool { processServiceOrdinal == 1 }
     }
+
+    /// Process start as a `systemUptime` instant, read once from the kernel.
+    /// nil on failure (never throws into the activation path).
+    static let processStartedAtUptime: TimeInterval? = {
+        var info = kinfo_proc()
+        var size = MemoryLayout<kinfo_proc>.stride
+        var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]
+        guard sysctl(&mib, u_int(mib.count), &info, &size, nil, 0) == 0 else { return nil }
+        let start = info.kp_proc.p_starttime
+        let startWall = Double(start.tv_sec) + Double(start.tv_usec) / 1_000_000
+        guard startWall > 0 else { return nil }
+        let elapsedSinceStart = Date().timeIntervalSince1970 - startWall
+        guard elapsedSinceStart >= 0, elapsedSinceStart < 24 * 3_600 else { return nil }
+        return ProcessInfo.processInfo.systemUptime - elapsedSinceStart
+    }()
+
+    /// Exposed for lifecycle logging (which presentation of this process).
+    var ordinal: Int { processServiceOrdinal }
 
     private let lock = NSLock()
     private let activationStartedAt: TimeInterval
@@ -157,7 +184,7 @@ final class AutocompleteColdStartTracker {
             let backlogDrainedAt
         else { return nil }
         didEmitMetrics = true
-        return Metrics(
+        var metrics = Metrics(
             processServiceOrdinal: processServiceOrdinal,
             activationToServiceCreationMs: milliseconds(activationStartedAt, serviceCreatedAt),
             activationToEngineReadyMs: milliseconds(activationStartedAt, engineReadyAt),
@@ -175,6 +202,10 @@ final class AutocompleteColdStartTracker {
             outdatedResultsBeforeStable: outdatedResultsBeforeStable,
             backlogDrainMs: max(milliseconds(engineReadyAt, backlogDrainedAt), 0)
         )
+        if processServiceOrdinal == 1, let started = Self.processStartedAtUptime {
+            metrics.processStartToActivationMs = milliseconds(started, activationStartedAt)
+        }
+        return metrics
     }
 
     private func milliseconds(_ start: TimeInterval, _ end: TimeInterval) -> Double {
@@ -208,6 +239,8 @@ final class AutocompleteColdStartRecorder {
 
     func record(_ metrics: AutocompleteColdStartTracker.Metrics) {
         let appGroupId = appGroupId
+        var metrics = metrics
+        metrics.footprintMBAtRecord = LyklabordAutocompleteService.memoryFootprintMB()
         // Everything beyond the dispatch enqueue happens after publication on
         // a separate utility queue: metadata lookup, JSON encoding, logging,
         // App Group resolution, and file I/O never delay the stable result.
@@ -297,6 +330,54 @@ final class AutocompleteColdStartRecorder {
         let isSimulator: Bool
         let isProcessCold: Bool
         let metrics: AutocompleteColdStartTracker.Metrics
+    }
+}
+#endif
+
+#if os(iOS)
+/// Bounded local lifecycle journal (`Documents/diagnostics/lifecycle.jsonl`):
+/// controller/service init and deinit with the process footprint, so a
+/// retained controller is visible from a `devicectl` pull without root on
+/// the Mac for the unified log. Metrics only.
+enum LifecycleJournal {
+    private static let ioQueue = DispatchQueue(
+        label: "is.solberg.lyklabord.lifecycle-journal", qos: .utility)
+    private static let maximumBytes = 64 * 1_024
+    private static let retainedLines = 400
+
+    static func append(_ event: String, ordinal: Int, appGroupId: String?) {
+        let footprint = LyklabordAutocompleteService.memoryFootprintMB()
+        let pid = getpid()
+        let t = Date().timeIntervalSince1970
+        ioQueue.async {
+            guard let appGroupId,
+                let container = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: appGroupId)
+            else { return }
+            let url = container
+                .appendingPathComponent("Documents", isDirectory: true)
+                .appendingPathComponent("diagnostics", isDirectory: true)
+                .appendingPathComponent("lifecycle.jsonl")
+            let line = String(
+                format: "{\"t\":%.3f,\"pid\":%d,\"event\":\"%@\",\"ordinal\":%d,\"footMB\":%.1f}\n",
+                t, pid, event, ordinal, footprint)
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                let size = attributes[.size] as? NSNumber, size.intValue > maximumBytes,
+                let existing = try? String(contentsOf: url, encoding: .utf8)
+            {
+                let retained = existing.split(separator: "\n").suffix(retainedLines).joined(separator: "\n") + "\n"
+                try? Data(retained.utf8).write(to: url, options: .atomic)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
+        }
     }
 }
 #endif

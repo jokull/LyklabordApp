@@ -4,7 +4,7 @@ Offline analysis for DEV-MODE typing-session recordings (see
 `docs/PRIVACY.md` → "Developer mode", `App/RecordingStore.swift`,
 `KeyboardExt/SessionRecorder.swift`).
 
-Recording is a developer-only affordance: it captures ground truth **only**
+Studio recording is a Developer-build-only affordance: it captures ground truth **only**
 from the app's own "Upptökusvæði" pad — never any third-party app — and is off
 by default. Each session produces two JSONL files in the App Group container's
 `Documents/sessions/`:
@@ -44,7 +44,7 @@ account encodes it differently.
 ./pull.sh <device-udid>   # xcrun devicectl list devices
 ```
 
-Copies `Documents/sessions/` from the app container (`is.solberg.lyklabord`) into
+Copies `Documents/sessions/` from the App Group (`group.is.solberg.lyklabord`) into
 `./sessions/`. Requires Xcode 15+ (`xcrun devicectl`), device paired &
 unlocked, app installed. (Simulator: use
 `xcrun simctl get_app_container booted is.solberg.lyklabord data` and copy
@@ -288,3 +288,92 @@ parse results (no venv needed), a monkeypatched graceful-degradation check,
 a stubbed end-to-end vouch-upgrade check, and one real integration check
 (`test_greynir_real_integration`) that actually shells out to reynir on a
 known sentence — skipped cleanly, not failed, when `.venv` isn't set up.
+
+## Everyday capture friction report
+
+```sh
+python3 tools/session-analyzer/dogfood_friction.py tools/session-analyzer/sessions
+MIN_T=<unix ts> python3 tools/session-analyzer/dogfood_friction.py   # one build only
+```
+
+kb-only reconstruction over the everyday segments: every applied autocorrect
+is followed through the next passes (kept / backspaced into / retyped as the
+literal / retyped as something else), committed-then-retyped misses with
+whether the retyped word was in the bar, suggestion taps that only fixed
+spelling, defensive verbatim taps, deletion bursts, lane whiplash and slow
+passes. Output quotes typed text, so keep it local.
+
+## Everyday developer capture and replay
+
+For local latency statistics and space/delete/rearm review cues:
+
+```sh
+python3 tools/session-analyzer/dogfood_metrics.py \
+  --output tools/session-analyzer/sessions/dogfood-metrics.json
+```
+
+This report contains counts and local file/line pointers, with no typed or
+suggestion text. Cues are not confirmed corrections. See
+[correction readiness budgets](../../docs/AUTOCOMPLETE_LATENCY.md) for the
+paced typing gate, touch-policy reproduction, and limits of the recordings.
+
+Use the **LyklabordDeveloper** Xcode scheme (Run configuration: **Developer**).
+In Settings → Þróunarhamur, enable **Record everyday typing**. It captures
+standard-field typing across apps; secure/password, URL, email, and search
+fields are excluded. An idle spacebar shows `REC`. Switch the toggle off to
+stop. The keyboard cannot identify the host app or read its full document.
+
+This is a separate opt-in from the studio pad. Each `dogfood-…-kb.jsonl`
+segment covers at most five minutes of active recording or roughly 4 MB,
+with a rolling ~100 MB local budget. Segments are appended after suggestion
+passes on a separate utility queue; a process kill may lose queued records.
+No timer or background app process is required. Segments contain up to 160
+characters before / 80 after the cursor, engine suggestions/confidences,
+language probability, applied corrections, backspaces, touch offsets,
+engine pass duration, and measured keyboard key cells when the layout changes.
+Build IDs come from the **extension**, using commit + UTC build timestamp +
+a unique build stamp, so stale cached extensions and dirty rebuilds are distinct.
+
+Everyday recordings are **local only**. They appear in the studio's sessions
+list for sharing/deleting; use the USB pull above to bring them to this Mac.
+They have no authoritative app timeline and must not be treated as confirmed
+correction-quality evidence by the studio analyzer.
+
+```sh
+python3 tools/session-analyzer/replay.py
+# Optional exact extension build ID:
+python3 tools/session-analyzer/replay.py --build 'COMMIT@STAMP'
+open tools/session-analyzer/sessions/replay.html
+```
+
+The standalone page has a build picker, timeline slider, reconstructed key
+cells/touch dots, engine suggestion bar, and a “Likely friction only” filter.
+It marks correction rejection, stale-correction skips, engine passes ≥50 ms,
+and ≥3 backspaces within 1.5 seconds. These are **review cues**, not confirmed
+bugs. The bar is the engine's offered candidates before system replacement /
+emoji / toolbar presentation changes; the layout is sampled when requesting
+autocomplete, not when UIKit paints the result. This is state reconstruction,
+not pixel-perfect screen recording or deterministic engine replay.
+
+### Production boundary
+
+All recorder implementation, hooks, recording UI/copy, and session-export
+code requires `DEVELOPER_RECORDING && DEBUG`. Only the Developer configuration
+sets that flag. Ordinary Debug and Release exclude it. The hidden version
+long-press unlock has been removed, including for TestFlight. Developer scheme
+archives use Release; Developer archives and recording flags in other
+configurations fail at build time. Production also drops the studio's iCloud
+Drive document entitlement and folder metadata; the app's existing optional
+personal-dictionary CloudKit sync remains. No networking was added to the keyboard.
+
+Check a built production app (including its extension and embedded binaries):
+
+```sh
+python3 scripts/check-recording-boundary.py /path/to/Release-iphoneos/Lyklabord.app
+```
+
+Release builds run this check automatically. It checks Mach-O strings and symbols
+for recorder classes, keys, and hooks, plus the absence of developer iCloud
+Drive folder metadata.
+Run it against the shipping archive too; a passing simulator build establishes
+the compilation boundary but does not replace checking the distribution artifact.

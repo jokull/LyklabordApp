@@ -1542,6 +1542,10 @@ public struct Corrector {
     /// Aggregation is candidate-aware — the veto must come from taps that
     /// CONTRADICT the rewrite, not from taps the candidate agrees with:
     ///
+    ///  * a single adjacent transposition never vetoes: both keys were hit,
+    ///    and their coordinates do not establish the intended order. The
+    ///    channel still charges its transposition cost; ordinary margin,
+    ///    typicality, and valid-word protection still apply,
     ///  * same-length candidates aggregate confidence over the tapped
     ///    positions the candidate REWRITES (a dead-center tap there says
     ///    "I hit exactly this key" — believe the user; matching positions
@@ -1588,6 +1592,15 @@ public struct Corrector {
         // (static + uplift); the aggregate veto would charge it twice.
         if isCentredSlipRescue { return 1 }
         let candidateChars = Array(candidate)
+        if candidateChars.count == typedChars.count {
+            let changed = typedChars.indices.filter { typedChars[$0] != candidateChars[$0] }
+            if changed.count == 2,
+               changed[1] == changed[0] + 1,
+               typedChars[changed[0]] == candidateChars[changed[1]],
+               typedChars[changed[1]] == candidateChars[changed[0]] {
+                return 1
+            }
+        }
         let mean: Double?
         var maxFactor = config.tapVetoMaxFactor
         if candidateChars.count == typedChars.count {
@@ -2547,6 +2560,26 @@ public struct Corrector {
     /// pair (`SpatialModel.edgeUndershootPairs`: typed p for ð, l for æ,
     /// æ for ö, m for þ). Pure shape test for the edge-undershoot
     /// protection yield — every lexical gate stays the caller's job.
+    /// Whether `candidate` is the typed token with exactly ONE character
+    /// replaced by a same-row neighbouring key (same grid row, one key
+    /// pitch apart). The adjacent-slip yield shape (see
+    /// `EngineConfig.adjacentSlipYieldEnabled`).
+    func isSingleAdjacentSlip(typedChars: [Character], candidate: String) -> Bool {
+        let candidateChars = Array(candidate)
+        guard candidateChars.count == typedChars.count else { return false }
+        var slips = 0
+        for (typed, intended) in zip(typedChars, candidateChars) where typed != intended {
+            guard let p = spatial.keyCenter(of: typed), let q = spatial.keyCenter(of: intended)
+            else { return false }
+            let delta = p - q
+            // Same row only: the staggered rows put the key directly below
+            // at 1.03, so the distance test alone would admit j→m.
+            guard delta.y == 0, abs(delta.x) <= 1.05 else { return false }
+            slips += 1
+        }
+        return slips == 1
+    }
+
     static func isSingleEdgeUndershoot(typedChars: [Character], candidate: String) -> Bool {
         let candidateChars = Array(candidate)
         guard candidateChars.count == typedChars.count else { return false }

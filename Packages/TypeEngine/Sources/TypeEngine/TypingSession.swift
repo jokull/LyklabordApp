@@ -699,8 +699,47 @@ public final class TypingSession {
                 pendingEvents.append(.correctionReverted(original: original, applied: applied))
             }
         }
+        // 2026-12 decision (dogfood: `klst` reverted 2026-11-24, autocorrected
+        // again 2026-12-04; `tjekkað` likewise): restoring the literal after a
+        // force-correction means "this is a real word". It is therefore ALSO an
+        // explicit learn — session overlay now, `wordTapped` event for the
+        // model — on top of the `correctionReverted` event above. The model
+        // applies both (one explicit + one plain commit of the same token on
+        // the same day: `explicitlyAccepted` wins, the count is 2 instead of
+        // 1, no other effect), so the event schema stays unchanged.
+        // `learnWordImmediately` primes `tapLearnedWord` itself, so the commit
+        // pass does not buffer a duplicate wordCommitted for the token.
+        learnWordImmediately(memo.literal)
         tapLearnedWord = Self.strippedEventToken(memo.literal)
         return true
+    }
+
+    /// Second backspace restores the literal (dogfood 2026-12: of 113
+    /// autocorrects whose trailing delimiter was backspaced away, 60 kept
+    /// deleting into the corrected word and only 4 tapped the reserved slot;
+    /// 34 were attaching punctuation). The first backspace keeps revealing the
+    /// corrected word and arming the slot (punctuation attachment survives);
+    /// a SECOND backspace while the slot is showing replaces the whole
+    /// corrected phrase with the byte-exact literal in one proxy edit — the
+    /// iOS/Gboard "undo autocorrect" gesture — instead of deleting one letter
+    /// of the correction.
+    ///
+    /// Returns the proxy edit the embedder must perform INSTEAD of its plain
+    /// backspace (delete the corrected phrase, insert the literal), or nil
+    /// when no revealed literal is armed (ordinary backspace). Consuming the
+    /// memo applies exactly the `revertToLiteral` bookkeeping (re-correction
+    /// suppressed, correctionReverted + explicit learn) and fixes up the
+    /// session's own window so the restore is never misread as an external
+    /// change. A third backspace then deletes into the literal normally.
+    public func backspaceLiteralRestore() -> RevertInstruction? {
+        guard literalSlotShowing, let memo = backspaceRevert,
+            let window = lastSeenWindow, window.hasSuffix(memo.corrected)
+        else { return nil }
+        guard revertToLiteral(matching: memo.literal) else { return nil }
+        literalSlotShowing = false
+        lastSeenWindow = String(window.dropLast(memo.corrected.count)) + memo.literal
+        previousCurrentWord = memo.literal
+        return RevertInstruction(deleteCount: memo.corrected.count, text: memo.literal)
     }
 
     /// Tell the session about one self-caused proxy edit BEFORE its window
@@ -1111,8 +1150,8 @@ public final class TypingSession {
         // verbatim suggestion whose text is a word the user's personal
         // vocabulary alone taught the engine (not is.lex/en.lex/BÍN/compound),
         // so the toolbar can offer a long-press "forget" affordance. The
-        // verbatim escape-hatch / literal-revert slots are the typed literal
-        // (`.unknown`) and are never ejectable, so they are left unflagged.
+        // verbatim escape-hatch / literal-revert slots are built below and
+        // carry the flag when the typed literal itself is own-learned.
         engineSuggestions = engineSuggestions.map {
             guard !$0.isVerbatim, engine.isPersonalLearnedWord($0.text) else { return $0 }
             return $0.markingPersonalLearned()
@@ -1128,7 +1167,9 @@ public final class TypingSession {
         if let memo = backspaceRevert, textBeforeCursor.hasSuffix(memo.corrected) {
             literalSlotShowing = true
             bar.append(
-                Suggestion(text: memo.literal, isAutocorrect: false, confidence: 0, isVerbatim: true)
+                Suggestion(
+                    text: memo.literal, isAutocorrect: false, confidence: 0, isVerbatim: true,
+                    isPersonalLearned: engine.isPersonalLearnedWord(memo.literal))
             )
             bar.append(contentsOf: engineSuggestions.filter { $0.text != memo.literal })
             return Array(bar.prefix(limit))
@@ -1138,8 +1179,14 @@ public final class TypingSession {
         // always leads the bar — unless it IS the top engine suggestion
         // (no duplicate).
         if engineSuggestions.first?.text != currentWord {
+            // 2026-12: the verbatim slot IS ejectable when the typed literal is
+            // the user's own learned word (a tapped-verbatim or restored
+            // literal shows up here, never as a correction for itself), so a
+            // long-press on it offers the forget affordance (wave 37).
             bar.append(
-                Suggestion(text: currentWord, isAutocorrect: false, confidence: 0, isVerbatim: true)
+                Suggestion(
+                    text: currentWord, isAutocorrect: false, confidence: 0, isVerbatim: true,
+                    isPersonalLearned: engine.isPersonalLearnedWord(currentWord))
             )
             // A lower-ranked engine suggestion can still equal the typed token
             // (real fuzz seed 256: "I" after backspacing "Is" — the single-

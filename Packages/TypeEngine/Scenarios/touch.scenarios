@@ -1,5 +1,24 @@
 # Personal adaptive touch model (PLAN.md "Touch decoding", stage 2).
 #
+# A centered hit does not establish the intended order of two keys.
+SCENARIO centered transposition arms before the first space
+TAP t 0 0
+TAP e 0 0
+TAP h 0 0
+EXPECT_AUTOCORRECT the
+T " "
+EXPECT_BUFFER "the "
+
+SCENARIO valid word protection survives a common transposition neighbour
+TAP f 0 0
+TAP o 0 0
+TAP r 0 0
+TAP m 0 0
+EXPECT_NO_AUTOCORRECT
+T " "
+EXPECT_BUFFER "form "
+
+#
 # PERSONAL_TOUCH seeds per-key Welford aggregates (count, mean offset,
 # sigmas, covariance) exactly as the extension would extract them from
 # personal-model.json; the engine prices tapped substitutions against the

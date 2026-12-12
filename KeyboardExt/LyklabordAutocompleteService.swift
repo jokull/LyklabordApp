@@ -74,10 +74,35 @@ final class LyklabordAutocompleteService: AutocompleteService {
     ///   open or file I/O ever runs on the UI thread. `.utility` was a poor
     ///   fit here because it also governed work the user is actively waiting
     ///   to see in the suggestion bar.
-    private let queue = DispatchQueue(
+    ///
+    /// PROCESS-SHARED (2026-12-12): iOS creates a new controller, hence a new
+    /// service, per host text field, and the `TypeEngine` is now shared by
+    /// every service in the process (`sharedEngineCache`). One serial queue
+    /// for the whole process keeps every engine mutation serialised even
+    /// while a dismissed controller's service is still draining.
+    private static let engineQueue = DispatchQueue(
         label: "is.solberg.lyklabord.typeengine",
         qos: .userInitiated
     )
+    private var queue: DispatchQueue { Self.engineQueue }
+
+    /// One engine per process. The cold-start journal (build 29, 2026-12-12)
+    /// showed phys_footprint climbing 25 → 44 → 53 → 55 → 64 MB across six
+    /// presentations in one process, then a cold relaunch: each presentation
+    /// built its own engine (plus curated vocabulary and emoji index) and the
+    /// process hit the keyboard-extension memory limit, which iOS answers by
+    /// killing the extension and showing its own keyboard. The artifacts are
+    /// mmap-backed and shared, but every engine instance carried its own
+    /// dirty heap. Per-controller state (session, recorder, text
+    /// replacements, field kind) stays on the service; the engine, curated
+    /// vocabulary and emoji index load once and outlive the controller.
+    private struct SharedEngine {
+        let engine: TypeEngine
+        let curatedVocabulary: CuratedVocabulary?
+    }
+    private static let sharedEngineLock = NSLock()
+    private static var sharedEngineCache: SharedEngine?
+    private static var sharedEmojiSuggester: IcelandicEmojiSuggester??
 
     // MARK: - Queue-confined state (touch ONLY on `queue`)
 
@@ -114,14 +139,23 @@ final class LyklabordAutocompleteService: AutocompleteService {
     /// flag check per pass gates everything; the learning event log and the
     /// personal model are completely unaffected by it. nil-safe when there is
     /// no App Group container.
+    #if DEVELOPER_RECORDING && DEBUG
     private var recorder: SessionRecorder?
+    @MainActor var recordingSurfaceProvider: (() -> SessionRecorder.RecordingSurface?)?
+    #endif
     /// mtime of the personal-model file at the last (re)load, so the
     /// viewWillAppear re-stat only re-reads a genuinely changed file.
-    private var personalModelDate: Date?
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var personalModelDate: Date?
     /// Lyklaborð+ entitlement observed at the last snapshot decision, so an
     /// entitlement flip (app-side purchase/expiry between presentations)
     /// forces a reload/clear even when the model file's mtime is unchanged.
-    private var personalLayerEntitled: Bool?
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var personalLayerEntitled: Bool?
     /// Always-on curated supplementary vocabulary ("head of the long tail":
     /// brands, tech, anglicisms, colloquial — ChatGPT, TikTok, deploya, Bónus).
     /// Loaded once from the bundled `extra-vocab.txt`; free base vocabulary,
@@ -271,6 +305,13 @@ final class LyklabordAutocompleteService: AutocompleteService {
     /// - Parameter appGroupId: the shared App Group
     ///   (`KeyboardApp.lyklabord.appGroupId`, "group.is.solberg.lyklabord");
     ///   nil disables personal learning entirely (tests).
+    deinit {
+        Self.coldStartLogger.notice(
+            "Autocomplete service deinit (ordinal \(self.coldStartTracker.ordinal, privacy: .public); phys_footprint \(Self.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB)"
+        )
+        LifecycleJournal.append("service-deinit", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
+    }
+
     init(appGroupId: String? = nil, activationStartedAt: TimeInterval? = nil) {
         let createdAt = AutocompleteColdStartTracker.now
         self.serviceCreatedAt = createdAt
@@ -281,12 +322,15 @@ final class LyklabordAutocompleteService: AutocompleteService {
         )
         self.coldStartRecorder = AutocompleteColdStartRecorder(appGroupId: appGroupId)
         self.appGroupId = appGroupId
+        #if DEVELOPER_RECORDING && DEBUG
         self.recorder = nil
+        #endif
         // Kick the bootstrap immediately (but asynchronously, off-main) so
         // the engine is usually ready by the first keystroke. Requests are
         // serialized behind this block and measured as cold backlog.
         Self.coldStartSignposter.emitEvent("Bootstrap queued")
         Self.coldStartLogger.notice("Autocomplete bootstrap queued")
+        LifecycleJournal.append("service-init", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
         queue.async { [weak self] in
             self?.bootstrapIfNeeded()
         }
@@ -294,9 +338,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // their App Group state away from the UI and engine queues; the dev
         // recorder remains inert until preparation finishes.
         refreshSpacebarMode()
+        #if DEVELOPER_RECORDING && DEBUG
         prepareSessionRecorder()
+        #endif
     }
 
+    #if DEVELOPER_RECORDING && DEBUG
     private func prepareSessionRecorder() {
         let appGroupId = appGroupId
         Self.auxiliaryStateQueue.async { [weak self] in
@@ -306,6 +353,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
             }
         }
     }
+
+    #endif
 
     // MARK: - AutocompleteService
 
@@ -324,6 +373,11 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // without clearing the bar. The engine pass itself still runs —
         // `TypingSession` must observe every window in order; only the
         // publish is suppressed.
+        #if DEVELOPER_RECORDING && DEBUG
+        let serviceStartedAt = AutocompleteColdStartTracker.now
+        let surface = await MainActor.run { self.recordingSurfaceProvider?() }
+        let preparedAt = AutocompleteColdStartTracker.now
+        #endif
         let ticket = requestSequencer.accept(text: text)
         coldStartTracker.requestAccepted(generation: ticket.generation)
         return await withCheckedContinuation { continuation in
@@ -333,7 +387,17 @@ final class LyklabordAutocompleteService: AutocompleteService {
                         returning: .init(inputText: text, suggestions: [])
                     )
                 }
-                let result = self.performAutocomplete(text)
+                #if DEVELOPER_RECORDING && DEBUG
+                let dequeuedAt = AutocompleteColdStartTracker.now
+                self.recorder?.updateSurface(surface)
+                #endif
+                var result = self.performAutocomplete(text)
+                #if DEVELOPER_RECORDING && DEBUG
+                result.onDelivery = self.recorder?.deliveryObserver(
+                    serviceStartedAt: serviceStartedAt, preparedAt: preparedAt,
+                    dequeuedAt: dequeuedAt, completedAt: AutocompleteColdStartTracker.now,
+                    armed: result.suggestions.contains(where: \.isAutocorrect))
+                #endif
                 let superseded = self.requestSequencer.isSuperseded(ticket)
                 if !self.hasRecordedFirstStableNonEmptyResult,
                     !superseded,
@@ -360,7 +424,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
                             suggestions: result.suggestions,
                             emojiSuggestions: result.emojiSuggestions,
                             nextCharacterPredictions: result.nextCharacterPredictions,
-                            isOutdated: true
+                            isOutdated: true,
+                            onDelivery: result.onDelivery
                         )
                         : result
                 )
@@ -416,6 +481,9 @@ final class LyklabordAutocompleteService: AutocompleteService {
             // a later (possibly sensitive) field kind would trip the
             // privacy assertion for events that are actually legitimate.
             self.flushLearningEventsOnQueue()
+            #if DEVELOPER_RECORDING && DEBUG
+            if self.fieldKind != kind { self.recorder?.fieldDidChange() }
+            #endif
             self.fieldKind = kind
             self.session?.fieldKind = kind
         }
@@ -463,10 +531,13 @@ final class LyklabordAutocompleteService: AutocompleteService {
         queue.async { [weak self] in
             self?.session?.noteTap(char: character, dx: dx, dy: dy)
             // DEV-MODE recorder: no-op unless a session is armed (cached bool).
+            #if DEVELOPER_RECORDING && DEBUG
             self?.recorder?.captureTap(char: character, dx: dx, dy: dy)
+            #endif
         }
     }
 
+    #if DEVELOPER_RECORDING && DEBUG
     /// DEV-MODE recorder: buffer a backspace (forwarded from the action
     /// handler's `.backspace` release). No-op unless a session is armed.
     func noteRecordedBackspace() {
@@ -512,6 +583,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
         }
     }
 
+    #endif
+
     /// Callout-selected (long-press) character: the strongest
     /// deliberateness signal (lane-relaxation triple gate part 3a — the
     /// session vetoes accent folding for the pending word and never
@@ -552,6 +625,24 @@ final class LyklabordAutocompleteService: AutocompleteService {
         return queue.sync {
             defer { setLiteralRevertArmed(session?.hasArmedLiteralRevert == true) }
             return session?.revertToLiteral(matching: token) ?? false
+        }
+    }
+
+    /// Second-backspace literal restore (2026-12): consulted by
+    /// `LyklabordActionHandler` on a backspace PRESS before KeyboardKit's own
+    /// one-character delete. When the reserved literal-revert slot is showing
+    /// (the previous backspace revealed an auto-applied correction), the
+    /// returned proxy edit replaces the whole corrected phrase with the
+    /// byte-exact literal — the "undo autocorrect" gesture; nil means an
+    /// ordinary backspace. Same synchronous, lock-guarded fast path as
+    /// `noteLiteralRevertChoice`: the common backspace never touches the
+    /// engine queue. The edit itself runs inside the action handler's ledger
+    /// snapshot, so the session sees it as a self-edit.
+    func pendingBackspaceLiteralRestore() -> RevertInstruction? {
+        guard isLiteralRevertArmed else { return nil }
+        return queue.sync {
+            defer { setLiteralRevertArmed(session?.hasArmedLiteralRevert == true) }
+            return session?.backspaceLiteralRestore()
         }
     }
 
@@ -687,7 +778,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
             )
             // Keep the mtime cache honest so the next viewWillAppear re-stat
             // does not needlessly reload a file we already reflect in memory.
-            personalModelDate =
+            Self.personalModelDate =
                 (try? FileManager.default.attributesOfItem(
                     atPath: personalModelURL.path))?[.modificationDate] as? Date
             NSLog("[LyklaborÃ°] ejected personal word (tombstoned)")
@@ -728,6 +819,33 @@ final class LyklabordAutocompleteService: AutocompleteService {
         Self.coldStartLogger.notice(
             "Autocomplete bootstrap started \(queueDelayMs, format: .fixed(precision: 1)) ms after service creation"
         )
+        Self.sharedEngineLock.lock()
+        let cachedShared = Self.sharedEngineCache
+        Self.sharedEngineLock.unlock()
+        if let shared = cachedShared {
+            self.engine = shared.engine
+            curatedVocabulary = shared.curatedVocabulary
+            setupPersonalLearning()
+            // A new field starts from the neutral lane prior, exactly as a
+            // fresh engine did before the engine became process-shared: an
+            // English chat must not lean the next app's Icelandic note.
+            // The personal snapshot, the session overlay (kept words) and
+            // the caches are deliberately carried over.
+            shared.engine.resetLanguagePosterior()
+            let newSession = TypingSession(engine: shared.engine)
+            newSession.fieldKind = fieldKind
+            session = newSession
+            coldStartTracker.engineReady()
+            LifecycleJournal.append("engine-ready-cached", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
+            let ms = (AutocompleteColdStartTracker.now - start) * 1000
+            Self.coldStartSignposter.emitEvent("Engine ready (process cache)")
+            Self.coldStartLogger.notice(
+                "Autocomplete engine ready from process cache in \(ms, format: .fixed(precision: 1)) ms"
+            )
+            scheduleEmojiSuggesterLoad(bundle: bundle)
+            scheduleInflectionLoad()
+            return
+        }
         do {
             guard
                 let enURL = bundle.url(forResource: "en", withExtension: "lex"),
@@ -801,6 +919,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
                 curatedVocabulary = CuratedVocabulary(contentsOf: extraURL)
                 NSLog("[LyklaborÃ°] curated vocabulary loaded (%d words)", curatedVocabulary?.count ?? 0)
             }
+            Self.sharedEngineLock.lock()
+            if Self.sharedEngineCache == nil {
+                Self.sharedEngineCache = SharedEngine(
+                    engine: engine, curatedVocabulary: curatedVocabulary)
+            }
+            Self.sharedEngineLock.unlock()
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
             // Personal learning (M2): resolve the App Group container and
             // load the personal snapshot. Fully graceful — no container,
@@ -855,9 +979,21 @@ final class LyklabordAutocompleteService: AutocompleteService {
             return
         }
         Self.auxiliaryStateQueue.async { [weak self] in
+            Self.sharedEngineLock.lock()
+            let cachedSuggester = Self.sharedEmojiSuggester
+            Self.sharedEngineLock.unlock()
+            if let cachedSuggester {
+                self?.queue.async { [weak self] in
+                    self?.emojiSuggester = cachedSuggester
+                }
+                return
+            }
             let suggester = IcelandicEmojiSuggester(
                 contentsOf: emojiURL,
                 english: bundle.url(forResource: "en-suggestions", withExtension: "json"))
+            Self.sharedEngineLock.lock()
+            if Self.sharedEmojiSuggester == nil { Self.sharedEmojiSuggester = .some(suggester) }
+            Self.sharedEngineLock.unlock()
             if suggester == nil {
                 NSLog("[LyklaborÃ°] Icelandic emoji suggestion index failed to decode")
             }
@@ -906,7 +1042,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
     ///     the keyboard keeps learning locally, so subscribing later
     ///     inherits the full history instead of starting cold.
     private static func isPlusEntitled(appGroupId: String?) -> Bool {
-        #if DEBUG
+        #if DEVELOPER_RECORDING && DEBUG
         return true
         #else
         guard
@@ -941,11 +1077,11 @@ final class LyklabordAutocompleteService: AutocompleteService {
     private func reloadPersonalSnapshotIfChanged() {
         guard let engine, let personalModelURL else { return }
         let entitled = Self.isPlusEntitled(appGroupId: appGroupId)
-        if entitled != personalLayerEntitled {
-            personalLayerEntitled = entitled
+        if entitled != Self.personalLayerEntitled {
+            Self.personalLayerEntitled = entitled
             // Entitlement flipped: invalidate the mtime cache so the load
             // decision below can't be skipped by an unchanged file.
-            personalModelDate = nil
+            Self.personalModelDate = nil
         }
         guard entitled else {
             // Personal layer off, but the curated layer stays on (free base).
@@ -953,10 +1089,15 @@ final class LyklabordAutocompleteService: AutocompleteService {
             engine.setPersonalTouch(nil)
             return
         }
+        // Explicit signals the containing app has not compacted yet are
+        // replayed into the session overlay on every (re)load — see
+        // `replayUncompactedExplicitEventsIfChanged`. Runs after the snapshot
+        // decision below so a freshly tombstoned word is skipped.
+        defer { replayUncompactedExplicitEventsIfChanged() }
         let attributes = try? FileManager.default.attributesOfItem(atPath: personalModelURL.path)
         let modified = attributes?[.modificationDate] as? Date
-        guard modified != personalModelDate else { return }
-        personalModelDate = modified
+        guard modified != Self.personalModelDate else { return }
+        Self.personalModelDate = modified
         guard modified != nil else {
             // Model file disappeared (user reset / first run): curated only.
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
@@ -996,6 +1137,61 @@ final class LyklabordAutocompleteService: AutocompleteService {
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
             engine.setPersonalTouch(nil)
             NSLog("[LyklaborÃ°] personal model load failed: %@", String(describing: error))
+        }
+    }
+
+    /// Modification date of the event log at the last replay; nil = never.
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var eventLogReplayDate: Date?
+    /// Replay bounds: the log only grows until the app compacts it, so cap
+    /// what one bootstrap is willing to parse (file size) and learn (events).
+    private static let eventLogReplayMaxBytes = 4 * 1024 * 1024
+    private static let eventLogReplayMaxEvents = 4000
+
+    /// Learning persistence without the containing app (2026-12 dogfood:
+    /// `tjekkað` kept via the verbatim slot on Dec 7 was force-corrected
+    /// again on Dec 9; `klst` restored Nov 24, corrected Dec 4). Explicit
+    /// signals (`wordTapped`, `correctionReverted`) sit in the App Group event
+    /// log until the app is foregrounded and compacts them into the model —
+    /// which can be weeks. Replay them into the engine's session overlay so a
+    /// literal the user kept yesterday is protected today. Read-only and
+    /// coordinated (the app owns truncation; never consume the log here),
+    /// skipped unless the log changed since the last replay, bounded by size
+    /// and event count, and tombstone-aware (`learnSessionWords`) so an
+    /// ejected word never resurrects from its own earlier tap. Runs on the
+    /// engine queue alongside the snapshot load, off the first-keystroke path.
+    private func replayUncompactedExplicitEventsIfChanged() {
+        guard let engine, let eventLogURL else { return }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: eventLogURL.path)
+        guard let modified = attributes?[.modificationDate] as? Date else { return }
+        guard modified != Self.eventLogReplayDate else { return }
+        Self.eventLogReplayDate = modified
+        if let size = attributes?[.size] as? NSNumber, size.intValue > Self.eventLogReplayMaxBytes {
+            NSLog("[LyklaborÃ°] event log too large to replay (%d bytes); open the app to compact", size.intValue)
+            return
+        }
+        do {
+            let result = try CoordinatedFileAccess.coordinateRead(at: eventLogURL) { url in
+                try EventLog(url: url).read()
+            }
+            var seen = Set<String>()
+            var words: [String] = []
+            for logged in result.events.suffix(Self.eventLogReplayMaxEvents) {
+                let word: String?
+                switch logged.event {
+                case .wordTapped(let tapped): word = tapped
+                case .correctionReverted(let original, _): word = original
+                default: word = nil
+                }
+                guard let word, EventLog.isLearnableWord(word), seen.insert(word).inserted else { continue }
+                words.append(word)
+            }
+            engine.learnSessionWords(words)
+            NSLog("[LyklaborÃ°] replayed %d uncompacted explicit learn events", words.count)
+        } catch {
+            NSLog("[LyklaborÃ°] event log replay failed: %@", String(describing: error))
         }
     }
 
@@ -1160,6 +1356,9 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // autocorrect (blue key carries the word — see DevSpaceContent), so the
         // bar filters that suggestion out and needs one extra candidate to keep
         // three visible slots (LyklabordToolbar caps the un-armed bar at 3).
+        #if DEVELOPER_RECORDING && DEBUG
+        let passStarted = AutocompleteColdStartTracker.now
+        #endif
         let suggestions = session.suggestions(for: text, limit: 4)
         let elapsedMs = (AutocompleteColdStartTracker.now - serviceCreatedAt) * 1000
         if !hasRecordedFirstAutocompletePass {
@@ -1172,9 +1371,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // DEV-MODE recorder: one flag check; writes a JSONL line ONLY when a
         // session is armed and the field is standard. Off by default, and
         // entirely independent of the learning event log below.
+        #if DEVELOPER_RECORDING && DEBUG
         recorder?.recordPass(
             window: text, fieldKind: fieldKind, suggestions: suggestions,
-            pIcelandic: session.probabilityIcelandic)
+            pIcelandic: session.probabilityIcelandic,
+            durationMs: (AutocompleteColdStartTracker.now - passStarted) * 1000)
+        #endif
         setRevertMemoArmed(session.hasPendingContinuationRevert)
         setAttachmentMemoArmed(session.hasPendingPunctuationAttachment)
         setLiteralRevertArmed(session.hasArmedLiteralRevert)

@@ -106,6 +106,16 @@ struct ReplayHostView: View {
             Button("Clear") { text = "" }
                 .accessibilityIdentifier("replay-clear")
 
+            // Keyboard lifecycle probe (2026-12-12): resign and re-focus the
+            // field so iOS tears down and recreates the extension's
+            // controller without leaving the host.
+            HStack {
+                Button("Dismiss") { focused = false }
+                    .accessibilityIdentifier("replay-dismiss")
+                Button("Focus") { focused = true }
+                    .accessibilityIdentifier("replay-focus")
+            }
+
             Spacer()
         }
         .padding()

@@ -44,6 +44,16 @@ final class KeyboardViewController: KeyboardInputViewController {
     /// row behaves the same way. Long-press callouts still read the live store.
     private var frecencyEmojis: [String] = []
 
+    /// Lifecycle probe (2026-12-12): iOS hands every host field a new
+    /// controller; if this never logs while the cold-start journal's
+    /// footprint climbs, a controller is being retained.
+    deinit {
+        Self.memoryLogger.notice(
+            "KeyboardViewController deinit; phys_footprint \(LyklabordAutocompleteService.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB"
+        )
+        LifecycleJournal.append("controller-deinit", ordinal: 0, appGroupId: KeyboardApp.lyklabord.appGroupId)
+    }
+
     override func viewDidLoad() {
         // Wave 39 activation boundary. Capture before KeyboardKit/App Group
         // setup so the cold report includes controller work that happens
@@ -241,7 +251,35 @@ final class KeyboardViewController: KeyboardInputViewController {
         if keyTouchSurface.recognizer.view == nil {
             view.addGestureRecognizer(keyTouchSurface.recognizer)
         }
+        #if DEVELOPER_RECORDING && DEBUG
+        if let service = services.autocompleteService as? LyklabordAutocompleteService {
+            MainActor.assumeIsolated {
+                service.recordingSurfaceProvider = { [weak self] in
+                    guard let self,
+                        UserDefaults(suiteName: KeyboardApp.lyklabord.appGroupId ?? "")?
+                            .bool(forKey: "is.solberg.lyklabord.dev.dogfood.enabled") == true,
+                        LyklabordAutocompleteService.fieldKind(for: self.state.keyboardContext) == .standard
+                    else { return nil }
+                    return .init(
+                        keys: self.keyTouchSurface.liveKeys.map { key in
+                            let label: String
+                            if case .character(let character) = key.action { label = character }
+                            else { label = String(describing: key.action) }
+                            return .init(label: label,
+                                x: key.hitFrame.minX, y: key.hitFrame.minY,
+                                width: key.hitFrame.width, height: key.hitFrame.height)
+                        }.sorted { ($0.y, $0.x) < ($1.y, $1.x) },
+                        keyboardType: String(describing: self.state.keyboardContext.keyboardType),
+                        appearance: String(describing: self.traitCollection.userInterfaceStyle),
+                        afterCursor: self.textDocumentProxy.documentContextAfterInput.map { String($0.prefix(80)) },
+                        selectedText: self.textDocumentProxy.selectedText.map { String($0.prefix(80)) })
+                }
+            }
+        }
+        #endif
+        #if DEVELOPER_RECORDING && DEBUG
         syncKeyLatencyProbe()
+        #endif
     }
 
     /// The key-latency probe (research/tap-delay.md) runs only while the
@@ -250,6 +288,7 @@ final class KeyboardViewController: KeyboardInputViewController {
     /// appended to `Documents/key-latency.jsonl` in the App Group container
     /// (`devicectl` can only copy out of Library, Documents or tmp). The
     /// flag is read off the main thread.
+    #if DEVELOPER_RECORDING && DEBUG
     private func syncKeyLatencyProbe() {
         guard let appGroupId = KeyboardApp.lyklabord.appGroupId else { return }
         DispatchQueue.global(qos: .utility).async {
@@ -283,6 +322,7 @@ final class KeyboardViewController: KeyboardInputViewController {
             }
         }
     }
+    #endif
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -382,7 +422,19 @@ final class KeyboardViewController: KeyboardInputViewController {
     }
 
     override func viewWillSetupKeyboardView() {
-        setupKeyboardView { [unowned self] controller in
+        // LEAK FIX (2026-12-12, found with lldb `ptr_refs` on the simulator
+        // extension): the `toolbar:`/`emojiKeyboard:`/`beginSearch` builders
+        // below are escaping closures that SwiftUI keeps alive for as long as
+        // the hosted view tree lives, and the view tree is owned by this
+        // controller. Capturing the strong `controller` parameter inside them
+        // closed a cycle controller → hosting view → closure → controller, so
+        // no KeyboardViewController (or its LyklabordAutocompleteService,
+        // 14 of them were alive after 13 presentations) was ever released and
+        // phys_footprint grew 6–9 MB per presentation until iOS killed the
+        // extension and showed its own keyboard. Nested closures must only
+        // see this unowned alias (same pattern as KeyboardKit's RootView).
+        setupKeyboardView { [unowned self] strongController in
+            unowned let controller = strongController
             // No explicit `layout:` — the default `KeyboardView` init falls
             // back to `services.layoutService.keyboardLayout(for:)`, which
             // is the `DeviceBasedLayoutService` configured with `.icelandic`
@@ -395,7 +447,7 @@ final class KeyboardViewController: KeyboardInputViewController {
             // an autocorrect is armed — env changes re-render the keys in
             // lockstep with the word label (a style-service override lagged one
             // interaction; see DevSpaceContent).
-            SpaceCommitHintContainer(
+            return SpaceCommitHintContainer(
                 autocompleteContext: controller.state.autocompleteContext,
                 keyboardContext: controller.state.keyboardContext
             ) {
@@ -453,7 +505,10 @@ final class KeyboardViewController: KeyboardInputViewController {
                         actionHandler: controller.services.actionHandler,
                         suggestionAction: params.autocompleteAction,
                         standard: params.view,
-                        frecencyEmojis: self.frecencyEmojis
+                        frecencyEmojis: self.frecencyEmojis,
+                        textBeforeCursor: { [weak controller] in
+                            controller?.textDocumentProxy.documentContextBeforeInput ?? ""
+                        }
                     )
                 }
             )
@@ -1291,7 +1346,9 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
         // containing app has armed a recording session (single flag check on
         // the engine queue); never records anything itself.
         if gesture == .release, action == .backspace {
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedBackspace()
+            #endif
         }
 
         // Emoji frecency: every emoji insertion — from the full emoji keyboard,
@@ -1340,6 +1397,25 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
             if let attach = lyklabordAutocompleteService?.pendingPunctuationAttachment(for: character) {
                 executeProxyEdit(attach)
             }
+        }
+        // Second backspace restores the literal (2026-12): when the previous
+        // backspace revealed an auto-applied correction (reserved slot
+        // showing), this press replaces the whole corrected phrase with the
+        // byte-exact literal instead of deleting one letter of the
+        // correction. Lock-guarded fast path; the edit runs inside this
+        // call's ledger snapshot and the autocomplete pass is still
+        // triggered so the bar refreshes. A third backspace falls through to
+        // KeyboardKit's ordinary delete (the memo is consumed).
+        if gesture == .press, action == .backspace,
+            let restore = lyklabordAutocompleteService?.pendingBackspaceLiteralRestore()
+        {
+            tryTriggerFeedback(for: gesture, on: action)
+            executeProxyEdit(restore)
+            #if DEVELOPER_RECORDING && DEBUG
+            lyklabordAutocompleteService?.noteRecordedLiteralRevert(restore.text)
+            #endif
+            tryPerformAutocomplete(after: gesture, on: action)
+            return
         }
         super.handle(gesture, on: action, replaced: replaced)
     }
@@ -1478,14 +1554,18 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
         if suggestion.isUnknown,
             lyklabordAutocompleteService?.noteLiteralRevertChoice(suggestion.text) == true
         {
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedLiteralRevert(suggestion.text)
+            #endif
         } else {
             if suggestion.isUnknown {
                 lyklabordAutocompleteService?.noteVerbatimChoice(suggestion.text)
             }
             // DEV-MODE recorder: log the tapped candidate as the applied
             // action of the next pass. No-op unless a session is armed.
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedSuggestionTap(suggestion.text)
+            #endif
         }
         super.handle(suggestion)
     }
@@ -1539,10 +1619,14 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
             )
         else {
             // Stale suggestion: skip the apply, insert the delimiter plainly.
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedStaleAutocorrectSkip(suggestion.text)
+            #endif
             return
         }
+        #if DEVELOPER_RECORDING && DEBUG
         lyklabordAutocompleteService?.noteRecordedAutocorrectApplied(suggestion.text)
+        #endif
         ledgerReplacement = suggestion.text
         super.tryApplyAutocorrectSuggestion(before: gesture, on: action)
     }

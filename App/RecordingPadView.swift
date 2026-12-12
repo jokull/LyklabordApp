@@ -1,12 +1,13 @@
+#if DEVELOPER_RECORDING && DEBUG
 //
 //  RecordingPadView.swift
 //  Lyklabord
 //
-//  DEV-MODE "Upptökusvæði": the ONLY place a typing session can be recorded.
+//  Developer-only recording pad (separate from everyday developer capture).
 //  Recording captures ground truth ONLY from this pad — never any third-party
 //  app — which is what keeps the privacy story absolute (see RecordingStore
 //  and docs/PRIVACY.md "Developer mode"). Reached from Stillingar →
-//  Þróunarhamur (DEBUG, or dev-signed release via the hidden version long-press).
+//  Þróunarhamur in the dedicated Developer configuration only.
 //
 
 import SwiftUI
@@ -294,3 +295,5 @@ private struct RecordingMailComposer: UIViewControllerRepresentable {
         }
     }
 }
+
+#endif

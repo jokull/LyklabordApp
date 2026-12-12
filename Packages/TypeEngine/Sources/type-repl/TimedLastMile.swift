@@ -46,6 +46,7 @@ final class TimedLastMileHarness {
     private struct PublishedBar {
         var suggestions: [Suggestion] = []
         var pendingToken = ""
+        var deliveredAt: UInt64 = 0
     }
 
     private let session: TypingSession
@@ -68,6 +69,7 @@ final class TimedLastMileHarness {
     private var autocorrectApplies = 0
     private var continuationRevertArmed = false
     private var punctuationAttachmentArmed = false
+    private var literalRevertArmed = false
 
     init(engine: TypeEngine) {
         session = TypingSession(engine: engine)
@@ -79,6 +81,13 @@ final class TimedLastMileHarness {
         stateLock.lock()
         defer { stateLock.unlock() }
         return bar.suggestions
+    }
+
+    func armedSuggestionDelivered(_ text: String, for token: String, by deadline: DispatchTime) -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return bar.pendingToken == token && bar.deliveredAt <= deadline.uptimeNanoseconds
+            && bar.suggestions.contains { $0.isAutocorrect && $0.text == text }
     }
 
     var metrics: Metrics {
@@ -104,6 +113,7 @@ final class TimedLastMileHarness {
         bar = PublishedBar()
         continuationRevertArmed = false
         punctuationAttachmentArmed = false
+        literalRevertArmed = false
         stateLock.unlock()
     }
 
@@ -124,7 +134,7 @@ final class TimedLastMileHarness {
         return result == .success
     }
 
-    func typeCharacter(_ character: Character) {
+    func typeCharacter(_ character: Character, tap: (dx: Double, dy: Double)? = nil) {
         let actionStarted = DispatchTime.now().uptimeNanoseconds
         let before = proxy.trueContextBeforeInput
 
@@ -163,16 +173,32 @@ final class TimedLastMileHarness {
         }
 
         proxy.insertText(String(character))
-        submitObservation(before: before, after: proxy.trueContextBeforeInput)
+        submitObservation(before: before, after: proxy.trueContextBeforeInput,
+                          tap: tap.map { (character, $0.dx, $0.dy) })
         recordAction(startedAt: actionStarted)
     }
 
     func pressBackspace() {
         let actionStarted = DispatchTime.now().uptimeNanoseconds
         let before = proxy.trueContextBeforeInput
-        proxy.deleteBackward()
+        // Production shape: the action handler consults the lock-guarded
+        // armed mirror first and only then hops to the engine queue for the
+        // restore edit; the mirror is published with each delivered bar.
+        if currentLiteralRevertArmed(),
+            let restore = engineQueue.sync(execute: { session.backspaceLiteralRestore() })
+        {
+            execute(restore)
+        } else {
+            proxy.deleteBackward()
+        }
         submitObservation(before: before, after: proxy.trueContextBeforeInput)
         recordAction(startedAt: actionStarted)
+    }
+
+    private func currentLiteralRevertArmed() -> Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return literalRevertArmed
     }
 
     @discardableResult
@@ -203,7 +229,8 @@ final class TimedLastMileHarness {
         return true
     }
 
-    private func submitObservation(before: String, after: String) {
+    private func submitObservation(before: String, after: String,
+                                   tap: (Character, Double, Double)? = nil) {
         let text = proxy.contextBeforeInput
         let ticket = requestSequencer.accept(text: text)
         let acceptedAt = DispatchTime.now().uptimeNanoseconds
@@ -214,16 +241,20 @@ final class TimedLastMileHarness {
         stateLock.unlock()
 
         engineQueue.async { [self] in
+            if let tap { session.noteTap(char: tap.0, dx: tap.1, dy: tap.2) }
             session.noteSelfEdit(before: before, after: after)
-            let suggestions = session.suggestions(for: text, limit: 3)
+            // The extension requests four: the armed word occupies space,
+            // leaving three visible toolbar slots.
+            let suggestions = session.suggestions(for: text, limit: 4)
             let pendingToken = TypingSession.splitCurrentWord(of: text).currentWord
             let superseded = requestSequencer.isSuperseded(ticket)
             let continuation = session.hasPendingContinuationRevert
             let attachment = session.hasPendingPunctuationAttachment
+            let literalRevert = session.hasArmedLiteralRevert
 
             deliveryQueue.async { [self] in
-                let deliveredAt = DispatchTime.now().uptimeNanoseconds
                 stateLock.lock()
+                let deliveredAt = DispatchTime.now().uptimeNanoseconds
                 pendingRequests -= 1
                 requestToDeliveryMs.append(
                     Double(deliveredAt &- acceptedAt) / 1_000_000)
@@ -231,9 +262,11 @@ final class TimedLastMileHarness {
                     supersededDeliveries += 1
                 } else {
                     bar = PublishedBar(
-                        suggestions: suggestions, pendingToken: pendingToken)
+                        suggestions: suggestions, pendingToken: pendingToken,
+                        deliveredAt: deliveredAt)
                     continuationRevertArmed = continuation
                     punctuationAttachmentArmed = attachment
+                    literalRevertArmed = literalRevert
                 }
                 stateLock.unlock()
                 requestGroup.leave()
@@ -362,6 +395,65 @@ struct TimedLastMileRunner {
                 && literalVisible && tapped && revertDrained && harness.document == "teh ",
             detail: "document=\(quoted(harness.document)), slot=\(literalVisible), tapped=\(tapped)"))
 
+        // Real commit -> first backspace reveals -> SECOND backspace restores
+        // the literal in one edit (2026-12). A third backspace is then an
+        // ordinary one-character delete, and a following space must commit
+        // the literal as typed (no re-correction).
+        harness.reset()
+        let restoreReady = typeFresh("teh")
+        harness.typeCharacter(" ")
+        let restoreCommitDrained = harness.waitForIdle()
+        harness.pressBackspace()
+        let revealDrained = harness.waitForIdle()
+        let revealed = harness.document == "the"
+        harness.pressBackspace()
+        let restoreDrained = harness.waitForIdle()
+        let restored = harness.document == "teh"
+        harness.pressBackspace()
+        let thirdDrained = harness.waitForIdle()
+        let thirdPlain = harness.document == "te"
+        harness.typeCharacter("h")
+        harness.typeCharacter(" ")
+        let retypedDrained = harness.waitForIdle()
+        cases.append(CaseResult(
+            name: "second-backspace-literal-restore",
+            passed: restoreReady && restoreCommitDrained && revealDrained && revealed
+                && restoreDrained && restored && thirdDrained && thirdPlain
+                && retypedDrained && harness.document == "teh ",
+            detail: "document=\(quoted(harness.document)), revealed=\(revealed), "
+                + "restored=\(restored), thirdPlain=\(thirdPlain)"))
+
+        // Unlike typeFresh, never drain between letters. An unpaced burst
+        // tests stale-result safety, but cannot tell whether a real typist
+        // gets their correction before space. Drive the actual queues at
+        // 20 keys/sec, and inspect the bar after a 30 ms final-letter deadline.
+        // Space follows at 50 ms. Missing the deadline is a performance
+        // failure even if a later backspace would eventually arm the word.
+        let cadenceMs = 50.0
+        let armingDeadlineMs = 30.0
+        harness.reset()
+        let pacedText = "today was busy teh"
+        var lastKeyAt = DispatchTime.now()
+        let pacer = DispatchSemaphore(value: 0)
+        for (index, character) in pacedText.enumerated() {
+            if index > 0 {
+                _ = pacer.wait(timeout: lastKeyAt + .milliseconds(Int(cadenceMs)))
+            }
+            lastKeyAt = .now()
+            harness.typeCharacter(character, tap: character.isLetter ? (0, 0) : nil)
+        }
+        let armingDeadline = lastKeyAt + .milliseconds(Int(armingDeadlineMs))
+        _ = pacer.wait(timeout: armingDeadline)
+        let armedByDeadline = harness.armedSuggestionDelivered("the", for: "teh", by: armingDeadline)
+        _ = pacer.wait(timeout: lastKeyAt + .milliseconds(Int(cadenceMs)))
+        harness.typeCharacter(" ")
+        let pacedDrained = harness.waitForIdle()
+        let pacedFinalTextPass = pacedDrained && harness.document == "today was busy the "
+        cases.append(CaseResult(
+            name: "paced-space-commit",
+            passed: pacedFinalTextPass,
+            detail: "document=\(quoted(harness.document)), armedBy30ms=\(armedByDeadline)"))
+
         let metrics = harness.metrics
         let requestP95 = percentile(metrics.requestToDeliveryMs, 0.95)
         let requestMax = metrics.requestToDeliveryMs.max() ?? .infinity
@@ -379,6 +471,7 @@ struct TimedLastMileRunner {
             && requestMax < requestMaxThresholdMs
             && backlogDrainMs < backlogDrainThresholdMs
             && actionP95 < actionP95ThresholdMs
+            && armedByDeadline
         let passedCases = cases.filter(\.passed).count
         let pass = behaviorPass && performancePass
 
@@ -411,12 +504,15 @@ struct TimedLastMileRunner {
                 "supersededDeliveries": metrics.supersededDeliveries,
                 "staleApplySkips": metrics.staleApplySkips,
                 "autocorrectApplies": metrics.autocorrectApplies,
+                "pacedArmedByDeadline": armedByDeadline,
             ],
             "thresholds": [
                 "requestP95Ms": requestP95ThresholdMs,
                 "requestMaxMs": requestMaxThresholdMs,
                 "backlogDrainMs": backlogDrainThresholdMs,
                 "actionP95Ms": actionP95ThresholdMs,
+                "pacedCadenceMs": cadenceMs,
+                "pacedArmingDeadlineMs": armingDeadlineMs,
             ],
         ]
         let data = try! JSONSerialization.data(
