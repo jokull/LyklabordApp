@@ -145,11 +145,17 @@ final class LyklabordAutocompleteService: AutocompleteService {
     #endif
     /// mtime of the personal-model file at the last (re)load, so the
     /// viewWillAppear re-stat only re-reads a genuinely changed file.
-    private var personalModelDate: Date?
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var personalModelDate: Date?
     /// Lyklaborð+ entitlement observed at the last snapshot decision, so an
     /// entitlement flip (app-side purchase/expiry between presentations)
     /// forces a reload/clear even when the model file's mtime is unchanged.
-    private var personalLayerEntitled: Bool?
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var personalLayerEntitled: Bool?
     /// Always-on curated supplementary vocabulary ("head of the long tail":
     /// brands, tech, anglicisms, colloquial — ChatGPT, TikTok, deploya, Bónus).
     /// Loaded once from the bundled `extra-vocab.txt`; free base vocabulary,
@@ -303,6 +309,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
         Self.coldStartLogger.notice(
             "Autocomplete service deinit (ordinal \(self.coldStartTracker.ordinal, privacy: .public); phys_footprint \(Self.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB)"
         )
+        LifecycleJournal.append("service-deinit", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
     }
 
     init(appGroupId: String? = nil, activationStartedAt: TimeInterval? = nil) {
@@ -323,6 +330,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // serialized behind this block and measured as cold backlog.
         Self.coldStartSignposter.emitEvent("Bootstrap queued")
         Self.coldStartLogger.notice("Autocomplete bootstrap queued")
+        LifecycleJournal.append("service-init", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
         queue.async { [weak self] in
             self?.bootstrapIfNeeded()
         }
@@ -770,7 +778,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
             )
             // Keep the mtime cache honest so the next viewWillAppear re-stat
             // does not needlessly reload a file we already reflect in memory.
-            personalModelDate =
+            Self.personalModelDate =
                 (try? FileManager.default.attributesOfItem(
                     atPath: personalModelURL.path))?[.modificationDate] as? Date
             NSLog("[LyklaborÃ°] ejected personal word (tombstoned)")
@@ -828,6 +836,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
             newSession.fieldKind = fieldKind
             session = newSession
             coldStartTracker.engineReady()
+            LifecycleJournal.append("engine-ready-cached", ordinal: coldStartTracker.ordinal, appGroupId: appGroupId)
             let ms = (AutocompleteColdStartTracker.now - start) * 1000
             Self.coldStartSignposter.emitEvent("Engine ready (process cache)")
             Self.coldStartLogger.notice(
@@ -1068,11 +1077,11 @@ final class LyklabordAutocompleteService: AutocompleteService {
     private func reloadPersonalSnapshotIfChanged() {
         guard let engine, let personalModelURL else { return }
         let entitled = Self.isPlusEntitled(appGroupId: appGroupId)
-        if entitled != personalLayerEntitled {
-            personalLayerEntitled = entitled
+        if entitled != Self.personalLayerEntitled {
+            Self.personalLayerEntitled = entitled
             // Entitlement flipped: invalidate the mtime cache so the load
             // decision below can't be skipped by an unchanged file.
-            personalModelDate = nil
+            Self.personalModelDate = nil
         }
         guard entitled else {
             // Personal layer off, but the curated layer stays on (free base).
@@ -1087,8 +1096,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
         defer { replayUncompactedExplicitEventsIfChanged() }
         let attributes = try? FileManager.default.attributesOfItem(atPath: personalModelURL.path)
         let modified = attributes?[.modificationDate] as? Date
-        guard modified != personalModelDate else { return }
-        personalModelDate = modified
+        guard modified != Self.personalModelDate else { return }
+        Self.personalModelDate = modified
         guard modified != nil else {
             // Model file disappeared (user reset / first run): curated only.
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
@@ -1132,7 +1141,10 @@ final class LyklabordAutocompleteService: AutocompleteService {
     }
 
     /// Modification date of the event log at the last replay; nil = never.
-    private var eventLogReplayDate: Date?
+    /// Process-static (2026-12-12): describes what the SHARED engine has
+    /// loaded, so a new presentation does not rebuild an unchanged snapshot.
+    /// Touched only on the engine queue.
+    private static var eventLogReplayDate: Date?
     /// Replay bounds: the log only grows until the app compacts it, so cap
     /// what one bootstrap is willing to parse (file size) and learn (events).
     private static let eventLogReplayMaxBytes = 4 * 1024 * 1024
@@ -1154,8 +1166,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
         guard let engine, let eventLogURL else { return }
         let attributes = try? FileManager.default.attributesOfItem(atPath: eventLogURL.path)
         guard let modified = attributes?[.modificationDate] as? Date else { return }
-        guard modified != eventLogReplayDate else { return }
-        eventLogReplayDate = modified
+        guard modified != Self.eventLogReplayDate else { return }
+        Self.eventLogReplayDate = modified
         if let size = attributes?[.size] as? NSNumber, size.intValue > Self.eventLogReplayMaxBytes {
             NSLog("[LyklaborÃ°] event log too large to replay (%d bytes); open the app to compact", size.intValue)
             return

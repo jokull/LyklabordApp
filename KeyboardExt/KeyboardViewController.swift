@@ -51,6 +51,7 @@ final class KeyboardViewController: KeyboardInputViewController {
         Self.memoryLogger.notice(
             "KeyboardViewController deinit; phys_footprint \(LyklabordAutocompleteService.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB"
         )
+        LifecycleJournal.append("controller-deinit", ordinal: 0, appGroupId: KeyboardApp.lyklabord.appGroupId)
     }
 
     override func viewDidLoad() {

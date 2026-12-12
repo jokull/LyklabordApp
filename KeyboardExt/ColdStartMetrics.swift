@@ -333,3 +333,51 @@ final class AutocompleteColdStartRecorder {
     }
 }
 #endif
+
+#if os(iOS)
+/// Bounded local lifecycle journal (`Documents/diagnostics/lifecycle.jsonl`):
+/// controller/service init and deinit with the process footprint, so a
+/// retained controller is visible from a `devicectl` pull without root on
+/// the Mac for the unified log. Metrics only.
+enum LifecycleJournal {
+    private static let ioQueue = DispatchQueue(
+        label: "is.solberg.lyklabord.lifecycle-journal", qos: .utility)
+    private static let maximumBytes = 64 * 1_024
+    private static let retainedLines = 400
+
+    static func append(_ event: String, ordinal: Int, appGroupId: String?) {
+        let footprint = LyklabordAutocompleteService.memoryFootprintMB()
+        let pid = getpid()
+        let t = Date().timeIntervalSince1970
+        ioQueue.async {
+            guard let appGroupId,
+                let container = FileManager.default.containerURL(
+                    forSecurityApplicationGroupIdentifier: appGroupId)
+            else { return }
+            let url = container
+                .appendingPathComponent("Documents", isDirectory: true)
+                .appendingPathComponent("diagnostics", isDirectory: true)
+                .appendingPathComponent("lifecycle.jsonl")
+            let line = String(
+                format: "{\"t\":%.3f,\"pid\":%d,\"event\":\"%@\",\"ordinal\":%d,\"footMB\":%.1f}\n",
+                t, pid, event, ordinal, footprint)
+            try? FileManager.default.createDirectory(
+                at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                let size = attributes[.size] as? NSNumber, size.intValue > maximumBytes,
+                let existing = try? String(contentsOf: url, encoding: .utf8)
+            {
+                let retained = existing.split(separator: "\n").suffix(retainedLines).joined(separator: "\n") + "\n"
+                try? Data(retained.utf8).write(to: url, options: .atomic)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                defer { try? handle.close() }
+                _ = try? handle.seekToEnd()
+                try? handle.write(contentsOf: Data(line.utf8))
+            } else {
+                try? Data(line.utf8).write(to: url)
+            }
+        }
+    }
+}
+#endif
