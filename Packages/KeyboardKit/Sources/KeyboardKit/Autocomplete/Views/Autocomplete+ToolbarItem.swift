@@ -142,26 +142,35 @@ private extension Autocomplete.ToolbarItem {
         if #available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *) {
             ViewThatFits {
                 title
-                ScrollView(.horizontal) {
-                    title.padding(.horizontal, 5)
-                }
-                .scrollIndicators(.hidden)
-                .mask(
-                    LinearGradient(
-                        gradient: Gradient(stops: [
-                            .init(color: .clear, location: 0),
-                            .init(color: .black, location: 0.05),
-                            .init(color: .black, location: 0.95),
-                            .init(color: .clear, location: 1.0)
-                        ]),
-                        startPoint: .leading,
-                        endPoint: .trailing
-                    )
-                )
+                scrollingTitle
             }
         } else {
             title
         }
+    }
+
+    // Each overflowing suggestion becomes its own scroll view. Keep its
+    // letters crisp: neither a per-slot gradient mask nor iOS 26's automatic
+    // scroll-edge blur belongs on this compact, frequently changing label.
+    // Horizontal scrolling remains available for long words.
+    @available(iOS 16.0, macOS 13.0, tvOS 16.0, watchOS 9.0, *)
+    @ViewBuilder
+    var scrollingTitle: some View {
+        let content = ScrollView(.horizontal) {
+            title.padding(.horizontal, 5)
+        }
+        .scrollIndicators(.hidden)
+        .clipped()
+
+        #if os(visionOS)
+        content
+        #else
+        if #available(iOS 26.0, macOS 26.0, tvOS 26.0, watchOS 26.0, *) {
+            content.scrollEdgeEffectHidden(true, for: .all)
+        } else {
+            content
+        }
+        #endif
     }
     
     @ViewBuilder

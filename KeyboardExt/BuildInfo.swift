@@ -18,14 +18,16 @@
 //
 
 enum BuildInfo {
+    static let buildTimestamp = "20261109T171057Z-1681E90D"
+
     /// Short git commit the extension binary was built from; "+dirty" if the
     /// tree had uncommitted changes at build time.
-    static let engineCommit = "200572f+dirty"
+    static let engineCommit = "24a6b65+dirty"
 
     /// Local wall-clock time (HH:mm) the extension binary was compiled.
     /// Two dirty builds of the same commit stamp identically on
     /// `engineCommit` — this is what disambiguates them (2026-07-19: a
     /// dogfood recording ran on a stale cached appex and the commit stamp
     /// couldn't prove it).
-    static let builtAt = "21:32"
+    static let builtAt = "17:10"
 }

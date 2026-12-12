@@ -121,6 +121,22 @@ struct DevSpaceContent<Standard: View>: View {
     let standard: Standard
     @ObservedObject var autocompleteContext: AutocompleteContext
 
+    #if DEVELOPER_RECORDING && DEBUG
+    @AppStorage("is.solberg.lyklabord.dev.dogfood.enabled",
+        store: UserDefaults(suiteName: "group.is.solberg.lyklabord"))
+    private var dogfoodRecordingEnabled = false
+    #endif
+
+    #if DEBUG
+    private var debugBuildLabel: String {
+        #if DEVELOPER_RECORDING && DEBUG
+        return "\(dogfoodRecordingEnabled ? "● REC " : "")\(BuildInfo.engineCommit) \(BuildInfo.builtAt)"
+        #else
+        return "\(BuildInfo.engineCommit) \(BuildInfo.builtAt)"
+        #endif
+    }
+    #endif
+
     var body: some View {
         // Adaptive quote key (issue #10): when the numeric key's resolved
         // action is an Icelandic quote, show the two-glyph teaching face; the
@@ -146,7 +162,7 @@ struct DevSpaceContent<Standard: View>: View {
                 // build TIME is the stale-appex tell: iOS caching the old
                 // extension through a reinstall is invisible to the commit
                 // stamp when both builds are dirty on the same commit.
-                Text("\(BuildInfo.engineCommit) \(BuildInfo.builtAt)")
+                Text(debugBuildLabel)
                     .font(.system(size: 13, weight: .medium, design: .monospaced))
                     .lineLimit(1)
                     .minimumScaleFactor(0.6)

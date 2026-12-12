@@ -2,9 +2,9 @@
 #
 # pull.sh — copy DEV-MODE typing-session recordings off a connected device.
 #
-# Recordings live in the containing app's data container at
-# Documents/sessions/ (App Group container is mirrored there for the app's
-# own domain). We pull them into ./sessions/ next to analyze.py.
+# Recordings live in the shared App Group's Documents/sessions/.
+# Everyday capture does not mirror them into the containing app's domain.
+# We pull them into ./sessions/ next to analyze.py.
 #
 # Requires: Xcode 15+ (`xcrun devicectl`), a device paired & unlocked, and the
 # app (is.solberg.lyklabord) installed. Simulator note: for the Simulator use
@@ -17,10 +17,10 @@
 #
 set -euo pipefail
 
-BUNDLE_ID="is.solberg.lyklabord"
+APP_GROUP_ID="group.is.solberg.lyklabord"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 DEST="${SCRIPT_DIR}/sessions"
-# Path INSIDE the app data container (appDataContainer domain root is the
+# Path INSIDE the shared container (appGroupDataContainer domain root is the
 # container; sessions live under Documents/).
 SRC="Documents/sessions"
 
@@ -29,9 +29,17 @@ mkdir -p "${DEST}"
 DEVICE="${1:-}"
 if [[ -z "${DEVICE}" ]]; then
   echo "No device UDID passed; discovering connected devices…" >&2
-  # `devicectl list devices` prints a table; grab the first identifier column.
-  DEVICE="$(xcrun devicectl list devices 2>/dev/null \
-    | awk 'NR>2 && $1 != "" {print $NF; exit}')"
+  # JSON avoids column/name/UDID formatting changes and ignores simulators.
+  DEVICE="$(xcrun devicectl list devices --json-output - 2>/dev/null \
+    | python3 -c 'import json, sys
+devices = json.load(sys.stdin)["result"]["devices"]
+for device in devices:
+    properties = device.get("properties", {})
+    hardware = properties.get("hardware", device.get("hardwareProperties", {}))
+    connection = properties.get("connection", device.get("connectionProperties", {}))
+    if hardware.get("reality") == "physical" and connection.get("pairingState") == "paired":
+        print(device["identifier"])
+        break')"
   if [[ -z "${DEVICE}" ]]; then
     echo "ERROR: could not auto-detect a device. Pass a UDID explicitly:" >&2
     echo "  xcrun devicectl list devices" >&2
@@ -41,11 +49,11 @@ if [[ -z "${DEVICE}" ]]; then
   echo "Using device: ${DEVICE}" >&2
 fi
 
-echo "Pulling ${SRC} from ${BUNDLE_ID} → ${DEST}" >&2
+echo "Pulling ${SRC} from ${APP_GROUP_ID} → ${DEST}" >&2
 xcrun devicectl device copy from \
   --device "${DEVICE}" \
-  --domain-type appDataContainer \
-  --domain-identifier "${BUNDLE_ID}" \
+  --domain-type appGroupDataContainer \
+  --domain-identifier "${APP_GROUP_ID}" \
   --source "${SRC}" \
   --destination "${DEST}"
 

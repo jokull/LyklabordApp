@@ -44,6 +44,9 @@ public final class KeyTouchSurface {
     private var calloutContext: CalloutContext?
     private var repeatTimer: GestureButtonTimer?
     private var calloutActions: Callouts.ActionsBuilder?
+    /// Current hit-test cells for developer diagnostics and layout inspection.
+    public var liveKeys: [KeyTouchTracker.Key] { isGridLive ? reportedKeys : [] }
+
     private var reportedKeys: [KeyTouchTracker.Key] = []
     private var isGridLive = false
 }

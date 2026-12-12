@@ -1,3 +1,4 @@
+#if DEVELOPER_RECORDING && DEBUG
 //
 //  RecordingStore.swift
 //  Lyklabord
@@ -8,8 +9,7 @@
 //
 //  ┌─ PRIVACY INVARIANTS (HARD) ─────────────────────────────────────────────┐
 //  │ • Recording is OFF by default and is a developer-only affordance         │
-//  │   (DEBUG builds, or dev-signed release via a hidden long-press — see     │
-//  │   SettingsView). End users never see it.                                 │
+//  │   (Developer configuration only; compiled out of Debug and Release).   │
 //  │ • Ground truth is captured ONLY from the app's own "Upptökusvæði" pad —  │
 //  │   never from any third-party app. The keyboard-side capture is armed by  │
 //  │   this store's App Group flag; because the extension cannot identify its │
@@ -259,7 +259,7 @@ final class RecordingStore {
     /// already present in iCloud with matching sizes), best-effort, off-main.
     func exportPendingSessions() {
         guard let sessionsDir else { return }
-        let snapshot = sessions
+        let snapshot = sessions.filter { !$0.id.hasPrefix("dogfood-") }
         let env = currentManifestEnv()
         // Optimistic UI: anything not already uploaded shows as syncing.
         for s in snapshot where (syncStates[s.id] ?? .localOnly) != .uploaded {
@@ -464,3 +464,5 @@ private struct SessionManifest: Encodable {
     let kbVersionSource: String   // "app-group" | "app-build-fallback"
     let createdAt: Double         // unix seconds the manifest was written
 }
+
+#endif

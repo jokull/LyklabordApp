@@ -241,7 +241,35 @@ final class KeyboardViewController: KeyboardInputViewController {
         if keyTouchSurface.recognizer.view == nil {
             view.addGestureRecognizer(keyTouchSurface.recognizer)
         }
+        #if DEVELOPER_RECORDING && DEBUG
+        if let service = services.autocompleteService as? LyklabordAutocompleteService {
+            MainActor.assumeIsolated {
+                service.recordingSurfaceProvider = { [weak self] in
+                    guard let self,
+                        UserDefaults(suiteName: KeyboardApp.lyklabord.appGroupId ?? "")?
+                            .bool(forKey: "is.solberg.lyklabord.dev.dogfood.enabled") == true,
+                        LyklabordAutocompleteService.fieldKind(for: self.state.keyboardContext) == .standard
+                    else { return nil }
+                    return .init(
+                        keys: self.keyTouchSurface.liveKeys.map { key in
+                            let label: String
+                            if case .character(let character) = key.action { label = character }
+                            else { label = String(describing: key.action) }
+                            return .init(label: label,
+                                x: key.hitFrame.minX, y: key.hitFrame.minY,
+                                width: key.hitFrame.width, height: key.hitFrame.height)
+                        }.sorted { ($0.y, $0.x) < ($1.y, $1.x) },
+                        keyboardType: String(describing: self.state.keyboardContext.keyboardType),
+                        appearance: String(describing: self.traitCollection.userInterfaceStyle),
+                        afterCursor: self.textDocumentProxy.documentContextAfterInput.map { String($0.prefix(80)) },
+                        selectedText: self.textDocumentProxy.selectedText.map { String($0.prefix(80)) })
+                }
+            }
+        }
+        #endif
+        #if DEVELOPER_RECORDING && DEBUG
         syncKeyLatencyProbe()
+        #endif
     }
 
     /// The key-latency probe (research/tap-delay.md) runs only while the
@@ -250,6 +278,7 @@ final class KeyboardViewController: KeyboardInputViewController {
     /// appended to `Documents/key-latency.jsonl` in the App Group container
     /// (`devicectl` can only copy out of Library, Documents or tmp). The
     /// flag is read off the main thread.
+    #if DEVELOPER_RECORDING && DEBUG
     private func syncKeyLatencyProbe() {
         guard let appGroupId = KeyboardApp.lyklabord.appGroupId else { return }
         DispatchQueue.global(qos: .utility).async {
@@ -283,6 +312,7 @@ final class KeyboardViewController: KeyboardInputViewController {
             }
         }
     }
+    #endif
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -1291,7 +1321,9 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
         // containing app has armed a recording session (single flag check on
         // the engine queue); never records anything itself.
         if gesture == .release, action == .backspace {
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedBackspace()
+            #endif
         }
 
         // Emoji frecency: every emoji insertion — from the full emoji keyboard,
@@ -1478,14 +1510,18 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
         if suggestion.isUnknown,
             lyklabordAutocompleteService?.noteLiteralRevertChoice(suggestion.text) == true
         {
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedLiteralRevert(suggestion.text)
+            #endif
         } else {
             if suggestion.isUnknown {
                 lyklabordAutocompleteService?.noteVerbatimChoice(suggestion.text)
             }
             // DEV-MODE recorder: log the tapped candidate as the applied
             // action of the next pass. No-op unless a session is armed.
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedSuggestionTap(suggestion.text)
+            #endif
         }
         super.handle(suggestion)
     }
@@ -1539,10 +1575,14 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
             )
         else {
             // Stale suggestion: skip the apply, insert the delimiter plainly.
+            #if DEVELOPER_RECORDING && DEBUG
             lyklabordAutocompleteService?.noteRecordedStaleAutocorrectSkip(suggestion.text)
+            #endif
             return
         }
+        #if DEVELOPER_RECORDING && DEBUG
         lyklabordAutocompleteService?.noteRecordedAutocorrectApplied(suggestion.text)
+        #endif
         ledgerReplacement = suggestion.text
         super.tryApplyAutocorrectSuggestion(before: gesture, on: action)
     }

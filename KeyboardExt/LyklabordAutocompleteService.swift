@@ -114,7 +114,10 @@ final class LyklabordAutocompleteService: AutocompleteService {
     /// flag check per pass gates everything; the learning event log and the
     /// personal model are completely unaffected by it. nil-safe when there is
     /// no App Group container.
+    #if DEVELOPER_RECORDING && DEBUG
     private var recorder: SessionRecorder?
+    @MainActor var recordingSurfaceProvider: (() -> SessionRecorder.RecordingSurface?)?
+    #endif
     /// mtime of the personal-model file at the last (re)load, so the
     /// viewWillAppear re-stat only re-reads a genuinely changed file.
     private var personalModelDate: Date?
@@ -281,7 +284,9 @@ final class LyklabordAutocompleteService: AutocompleteService {
         )
         self.coldStartRecorder = AutocompleteColdStartRecorder(appGroupId: appGroupId)
         self.appGroupId = appGroupId
+        #if DEVELOPER_RECORDING && DEBUG
         self.recorder = nil
+        #endif
         // Kick the bootstrap immediately (but asynchronously, off-main) so
         // the engine is usually ready by the first keystroke. Requests are
         // serialized behind this block and measured as cold backlog.
@@ -294,9 +299,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // their App Group state away from the UI and engine queues; the dev
         // recorder remains inert until preparation finishes.
         refreshSpacebarMode()
+        #if DEVELOPER_RECORDING && DEBUG
         prepareSessionRecorder()
+        #endif
     }
 
+    #if DEVELOPER_RECORDING && DEBUG
     private func prepareSessionRecorder() {
         let appGroupId = appGroupId
         Self.auxiliaryStateQueue.async { [weak self] in
@@ -306,6 +314,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
             }
         }
     }
+
+    #endif
 
     // MARK: - AutocompleteService
 
@@ -324,6 +334,11 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // without clearing the bar. The engine pass itself still runs —
         // `TypingSession` must observe every window in order; only the
         // publish is suppressed.
+        #if DEVELOPER_RECORDING && DEBUG
+        let serviceStartedAt = AutocompleteColdStartTracker.now
+        let surface = await MainActor.run { self.recordingSurfaceProvider?() }
+        let preparedAt = AutocompleteColdStartTracker.now
+        #endif
         let ticket = requestSequencer.accept(text: text)
         coldStartTracker.requestAccepted(generation: ticket.generation)
         return await withCheckedContinuation { continuation in
@@ -333,7 +348,17 @@ final class LyklabordAutocompleteService: AutocompleteService {
                         returning: .init(inputText: text, suggestions: [])
                     )
                 }
-                let result = self.performAutocomplete(text)
+                #if DEVELOPER_RECORDING && DEBUG
+                let dequeuedAt = AutocompleteColdStartTracker.now
+                self.recorder?.updateSurface(surface)
+                #endif
+                var result = self.performAutocomplete(text)
+                #if DEVELOPER_RECORDING && DEBUG
+                result.onDelivery = self.recorder?.deliveryObserver(
+                    serviceStartedAt: serviceStartedAt, preparedAt: preparedAt,
+                    dequeuedAt: dequeuedAt, completedAt: AutocompleteColdStartTracker.now,
+                    armed: result.suggestions.contains(where: \.isAutocorrect))
+                #endif
                 let superseded = self.requestSequencer.isSuperseded(ticket)
                 if !self.hasRecordedFirstStableNonEmptyResult,
                     !superseded,
@@ -360,7 +385,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
                             suggestions: result.suggestions,
                             emojiSuggestions: result.emojiSuggestions,
                             nextCharacterPredictions: result.nextCharacterPredictions,
-                            isOutdated: true
+                            isOutdated: true,
+                            onDelivery: result.onDelivery
                         )
                         : result
                 )
@@ -416,6 +442,9 @@ final class LyklabordAutocompleteService: AutocompleteService {
             // a later (possibly sensitive) field kind would trip the
             // privacy assertion for events that are actually legitimate.
             self.flushLearningEventsOnQueue()
+            #if DEVELOPER_RECORDING && DEBUG
+            if self.fieldKind != kind { self.recorder?.fieldDidChange() }
+            #endif
             self.fieldKind = kind
             self.session?.fieldKind = kind
         }
@@ -463,10 +492,13 @@ final class LyklabordAutocompleteService: AutocompleteService {
         queue.async { [weak self] in
             self?.session?.noteTap(char: character, dx: dx, dy: dy)
             // DEV-MODE recorder: no-op unless a session is armed (cached bool).
+            #if DEVELOPER_RECORDING && DEBUG
             self?.recorder?.captureTap(char: character, dx: dx, dy: dy)
+            #endif
         }
     }
 
+    #if DEVELOPER_RECORDING && DEBUG
     /// DEV-MODE recorder: buffer a backspace (forwarded from the action
     /// handler's `.backspace` release). No-op unless a session is armed.
     func noteRecordedBackspace() {
@@ -511,6 +543,8 @@ final class LyklabordAutocompleteService: AutocompleteService {
             self?.recorder?.captureApplied(.literalRevert(text))
         }
     }
+
+    #endif
 
     /// Callout-selected (long-press) character: the strongest
     /// deliberateness signal (lane-relaxation triple gate part 3a — the
@@ -906,7 +940,7 @@ final class LyklabordAutocompleteService: AutocompleteService {
     ///     the keyboard keeps learning locally, so subscribing later
     ///     inherits the full history instead of starting cold.
     private static func isPlusEntitled(appGroupId: String?) -> Bool {
-        #if DEBUG
+        #if DEVELOPER_RECORDING && DEBUG
         return true
         #else
         guard
@@ -1160,6 +1194,9 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // autocorrect (blue key carries the word — see DevSpaceContent), so the
         // bar filters that suggestion out and needs one extra candidate to keep
         // three visible slots (LyklabordToolbar caps the un-armed bar at 3).
+        #if DEVELOPER_RECORDING && DEBUG
+        let passStarted = AutocompleteColdStartTracker.now
+        #endif
         let suggestions = session.suggestions(for: text, limit: 4)
         let elapsedMs = (AutocompleteColdStartTracker.now - serviceCreatedAt) * 1000
         if !hasRecordedFirstAutocompletePass {
@@ -1172,9 +1209,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
         // DEV-MODE recorder: one flag check; writes a JSONL line ONLY when a
         // session is armed and the field is standard. Off by default, and
         // entirely independent of the learning event log below.
+        #if DEVELOPER_RECORDING && DEBUG
         recorder?.recordPass(
             window: text, fieldKind: fieldKind, suggestions: suggestions,
-            pIcelandic: session.probabilityIcelandic)
+            pIcelandic: session.probabilityIcelandic,
+            durationMs: (AutocompleteColdStartTracker.now - passStarted) * 1000)
+        #endif
         setRevertMemoArmed(session.hasPendingContinuationRevert)
         setAttachmentMemoArmed(session.hasPendingPunctuationAttachment)
         setLiteralRevertArmed(session.hasArmedLiteralRevert)

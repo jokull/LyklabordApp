@@ -5,7 +5,15 @@ options:
     iOS: "18.0"
   createIntermediateGroups: true
 
+configs:
+  Debug: debug
+  Developer: debug
+  Release: release
+
 settings:
+  configs:
+    Developer:
+      SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) DEBUG DEVELOPER_RECORDING"
   base:
     SWIFT_VERSION: "5.9"
     IPHONEOS_DEPLOYMENT_TARGET: "18.0"
@@ -108,25 +116,12 @@ targets:
         # network-capable entitlements (PLAN architecture invariant).
         com.apple.developer.icloud-container-identifiers:
           - iCloud.is.solberg.lyklabord
-        # iCloud Documents (ubiquity) — APP ONLY, same container. Lets the app
-        # write dev-mode sessions into the user's own iCloud Drive for OTA
-        # pickup on the Mac. The keyboard extension keeps ZERO iCloud/network
-        # entitlements. NOTE: adding the ubiquity capability to the App ID may
-        # require one `xcodebuild -allowProvisioningUpdates` (or an Xcode
-        # "Signing & Capabilities" refresh) so automatic signing regenerates
-        # the provisioning profile — CI sim builds (CODE_SIGNING_ALLOWED=NO)
-        # ignore entitlements entirely and are unaffected.
-        com.apple.developer.ubiquity-container-identifiers:
-          - iCloud.is.solberg.lyklabord
         com.apple.developer.icloud-services:
           - CloudKit
-          # CloudDocuments is what actually runs iCloud Drive document sync
-          # for the ubiquity container (dev-mode session export, RecordingStore).
-          # Without it the app gets a ubiquity URL and writes locally, but
-          # nothing uploads and the Mac-side Mobile Documents mirror never
-          # materializes.
-          - CloudDocuments
     settings:
+      configs:
+        Developer:
+          CODE_SIGN_ENTITLEMENTS: App/LyklabordDeveloper.entitlements
       base:
         PRODUCT_BUNDLE_IDENTIFIER: is.solberg.lyklabord
         PRODUCT_NAME: Lyklabord
@@ -152,6 +147,14 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           set -eu
+          if [ "$CONFIGURATION" != "Developer" ]; then
+            case " ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} ${OTHER_SWIFT_FLAGS:-} " in
+              *DEVELOPER_RECORDING*) echo "error: Recording is restricted to the Developer configuration"; exit 1 ;;
+            esac
+          fi
+          if [ "$CONFIGURATION" = "Developer" ] && [ "${ACTION:-}" = "install" ]; then
+            echo "error: Developer recording builds must never be archived for distribution"; exit 1
+          fi
           OUT="$SRCROOT/App/BuildInfo.swift"
           if COMMIT="$(cd "$SRCROOT" && git rev-parse --short HEAD 2>/dev/null)"; then
             if [ -n "$(cd "$SRCROOT" && git status --porcelain 2>/dev/null)" ]; then
@@ -165,6 +168,19 @@ targets:
           if ! grep -qF "$NEW" "$OUT" 2>/dev/null; then
             /usr/bin/sed -i '' -E "s|^    static let engineCommit = \".*\"|${NEW}|" "$OUT"
             echo "BuildInfo: stamped engineCommit=${COMMIT}"
+          fi
+    postBuildScripts:
+      - name: Verify production recording boundary
+        basedOnDependencyAnalysis: false
+        inputFiles:
+          - "$(TARGET_BUILD_DIR)/$(INFOPLIST_PATH)"
+        script: |
+          set -eu
+          if [ "$CONFIGURATION" != "Developer" ]; then
+            /usr/libexec/PlistBuddy -c "Delete :NSUbiquitousContainers" "$TARGET_BUILD_DIR/$INFOPLIST_PATH" 2>/dev/null || true
+          fi
+          if [ "$CONFIGURATION" = "Release" ]; then
+            /usr/bin/python3 "$SRCROOT/scripts/check-recording-boundary.py" "$TARGET_BUILD_DIR/$WRAPPER_NAME"
           fi
     dependencies:
       - target: LyklabordKeyboard
@@ -271,6 +287,14 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           set -eu
+          if [ "$CONFIGURATION" != "Developer" ]; then
+            case " ${SWIFT_ACTIVE_COMPILATION_CONDITIONS:-} ${OTHER_SWIFT_FLAGS:-} " in
+              *DEVELOPER_RECORDING*) echo "error: Recording is restricted to the Developer configuration"; exit 1 ;;
+            esac
+          fi
+          if [ "$CONFIGURATION" = "Developer" ] && [ "${ACTION:-}" = "install" ]; then
+            echo "error: Developer recording builds must never be archived for distribution"; exit 1
+          fi
           OUT="$SRCROOT/KeyboardExt/BuildInfo.swift"
           if COMMIT="$(cd "$SRCROOT" && git rev-parse --short HEAD 2>/dev/null)"; then
             if [ -n "$(cd "$SRCROOT" && git status --porcelain 2>/dev/null)" ]; then
@@ -287,6 +311,14 @@ targets:
           # builtAt changes every build BY DESIGN (it's what tells two dirty
           # builds of the same commit apart on the spacebar — stale-appex
           # detection), so no only-on-change guard: always rewrite.
+          BUILD_TIMESTAMP="$(date -u +%Y%m%dT%H%M%SZ)-$(uuidgen | cut -c1-8)"
+          /usr/bin/sed -i '' -E "s|^[[:space:]]*static let buildTimestamp = \".*\"|    static let buildTimestamp = \"${BUILD_TIMESTAMP}\"|" "$OUT"
+          if ! grep -q 'static let buildTimestamp' "$OUT"; then
+            /usr/bin/sed -i '' '/^enum BuildInfo {/a\
+                static let buildTimestamp = "'"${BUILD_TIMESTAMP}"'"\
+            ' "$OUT"
+          fi
+          /usr/bin/sed -i '' 's/[[:blank:]]*$//' "$OUT"
           BUILT_AT="$(date +%H:%M)"
           /usr/bin/sed -i '' -E "s|^    static let builtAt = \".*\"|    static let builtAt = \"${BUILT_AT}\"|" "$OUT"
           echo "BuildInfo(kb): stamped builtAt=${BUILT_AT}"
@@ -375,6 +407,16 @@ targets:
         GENERATE_INFOPLIST_FILE: YES
 
 schemes:
+  LyklabordDeveloper:
+    build:
+      targets:
+        Lyklabord: all
+        LyklabordKeyboard: all
+    run:
+      config: Developer
+    archive:
+      config: Release
+
   Lyklabord:
     build:
       targets:

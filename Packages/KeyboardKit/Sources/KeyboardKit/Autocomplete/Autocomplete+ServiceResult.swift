@@ -27,13 +27,15 @@ public extension Autocomplete {
             suggestions: [Suggestion],
             emojiSuggestions: [Suggestion]? = nil,
             nextCharacterPredictions: [Character: Double]? = nil,
-            isOutdated: Bool = false
+            isOutdated: Bool = false,
+            onDelivery: ((Bool, TimeInterval?) -> Void)? = nil
         ) {
             self.inputText = inputText
             self.suggestions = suggestions
             self.emojiSuggestions = emojiSuggestions
             self.nextCharacterPredictions = nextCharacterPredictions
             self.isOutdated = isOutdated
+            self.onDelivery = onDelivery
         }
 
         /// The originally provided text.
@@ -50,5 +52,11 @@ public extension Autocomplete {
 
         /// Whether the result is outdated and should be ignored.
         public let isOutdated: Bool
+
+        /// Optional observer called once after publication, or with `false`
+        /// when discarded. The second argument is the monotonic request time
+        /// supplied by the service adapter; nil for direct context updates.
+        /// Observers must not block the delivery thread.
+        public var onDelivery: ((Bool, TimeInterval?) -> Void)?
     }
 }

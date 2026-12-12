@@ -89,14 +89,18 @@ public extension AutocompleteContext {
     }
 
     /// Update the context with a certain result.
-    func update(with result: Autocomplete.ServiceResult) {
-        if result.isOutdated { return }
+    func update(with result: Autocomplete.ServiceResult, requestedAt: TimeInterval? = nil) {
+        if result.isOutdated {
+            result.onDelivery?(false, requestedAt)
+            return
+        }
         DispatchQueue.main.async {
             self.isLoading = false
             self.lastError = nil
             self.suggestionsFromService = result.suggestions
             self.emojiSuggestions = result.emojiSuggestions ?? []
             self.nextCharacterPredictions = result.nextCharacterPredictions ?? [:]
+            result.onDelivery?(true, requestedAt)
         }
     }
 

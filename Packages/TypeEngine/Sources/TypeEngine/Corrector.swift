@@ -1542,6 +1542,10 @@ public struct Corrector {
     /// Aggregation is candidate-aware — the veto must come from taps that
     /// CONTRADICT the rewrite, not from taps the candidate agrees with:
     ///
+    ///  * a single adjacent transposition never vetoes: both keys were hit,
+    ///    and their coordinates do not establish the intended order. The
+    ///    channel still charges its transposition cost; ordinary margin,
+    ///    typicality, and valid-word protection still apply,
     ///  * same-length candidates aggregate confidence over the tapped
     ///    positions the candidate REWRITES (a dead-center tap there says
     ///    "I hit exactly this key" — believe the user; matching positions
@@ -1588,6 +1592,15 @@ public struct Corrector {
         // (static + uplift); the aggregate veto would charge it twice.
         if isCentredSlipRescue { return 1 }
         let candidateChars = Array(candidate)
+        if candidateChars.count == typedChars.count {
+            let changed = typedChars.indices.filter { typedChars[$0] != candidateChars[$0] }
+            if changed.count == 2,
+               changed[1] == changed[0] + 1,
+               typedChars[changed[0]] == candidateChars[changed[1]],
+               typedChars[changed[1]] == candidateChars[changed[0]] {
+                return 1
+            }
+        }
         let mean: Double?
         var maxFactor = config.tapVetoMaxFactor
         if candidateChars.count == typedChars.count {
