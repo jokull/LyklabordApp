@@ -44,7 +44,11 @@ architecture in `docs/adr/`. Newest first.
   revert 8/8, dogfood 84/84, `swift test` green. Known pre-existing
   failure: `stokklei` compound completion in compounds.scenarios.
 - **Release**: 1.4 (29). Developer build installed over USB for a multi-day
-  test before the TestFlight upload.
+  test. TestFlight 1.4 (29) uploaded from `8e38c3a` (before the frecency
+  emoji-row fix), IPA SHA-256
+  `6f1c30adab3770ac8cc545532f8f49a24f873d5cb1670c69b1cfba9e1c89b2d3`,
+  processed `VALID`, encryption exempt, build ID
+  `b763684b-5ae5-4aa1-ba20-7fc3e2d5baeb`, internal group Innri prófun only.
 
 ## 2026-10-13 — TestFlight 1.3 (28) publication
 
