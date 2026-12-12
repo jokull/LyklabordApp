@@ -69,6 +69,16 @@ architecture in `docs/adr/`. Newest first.
   `6f1c30adab3770ac8cc545532f8f49a24f873d5cb1670c69b1cfba9e1c89b2d3`,
   processed `VALID`, encryption exempt, build ID
   `b763684b-5ae5-4aa1-ba20-7fc3e2d5baeb`, internal group Innri prófun only.
+  TestFlight 1.4 (30) from `85268a5` (leak fix, shared engine, emoji row),
+  IPA SHA-256
+  `31601a4d8530eb3da769e1d37dbf74d2536676cce2ecf2999da5f0b0a1958ebb`,
+  processed `VALID`, build ID `585d62f1-9bdc-40b3-8080-a4f9557de523`,
+  internal group. App Store version 1.4 created with build 30 and
+  submitted for review on 2026-12-12, submission
+  `e511db23-80a4-40f7-a068-9e2f93c54447`, `WAITING_FOR_REVIEW`. On-device
+  confirmation before submission: nine presentations in one process,
+  controller and service deinit after every dismissal, footprint 25–31 MB,
+  warm activation-to-engine-ready 2–3 ms.
 
 ## 2026-10-13 — TestFlight 1.3 (28) publication
 
