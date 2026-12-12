@@ -75,6 +75,9 @@ final class AutocompleteColdStartTracker {
         return ProcessInfo.processInfo.systemUptime - elapsedSinceStart
     }()
 
+    /// Exposed for lifecycle logging (which presentation of this process).
+    var ordinal: Int { processServiceOrdinal }
+
     private let lock = NSLock()
     private let activationStartedAt: TimeInterval
     private let serviceCreatedAt: TimeInterval

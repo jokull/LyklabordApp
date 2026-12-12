@@ -74,10 +74,35 @@ final class LyklabordAutocompleteService: AutocompleteService {
     ///   open or file I/O ever runs on the UI thread. `.utility` was a poor
     ///   fit here because it also governed work the user is actively waiting
     ///   to see in the suggestion bar.
-    private let queue = DispatchQueue(
+    ///
+    /// PROCESS-SHARED (2026-12-12): iOS creates a new controller, hence a new
+    /// service, per host text field, and the `TypeEngine` is now shared by
+    /// every service in the process (`sharedEngineCache`). One serial queue
+    /// for the whole process keeps every engine mutation serialised even
+    /// while a dismissed controller's service is still draining.
+    private static let engineQueue = DispatchQueue(
         label: "is.solberg.lyklabord.typeengine",
         qos: .userInitiated
     )
+    private var queue: DispatchQueue { Self.engineQueue }
+
+    /// One engine per process. The cold-start journal (build 29, 2026-12-12)
+    /// showed phys_footprint climbing 25 → 44 → 53 → 55 → 64 MB across six
+    /// presentations in one process, then a cold relaunch: each presentation
+    /// built its own engine (plus curated vocabulary and emoji index) and the
+    /// process hit the keyboard-extension memory limit, which iOS answers by
+    /// killing the extension and showing its own keyboard. The artifacts are
+    /// mmap-backed and shared, but every engine instance carried its own
+    /// dirty heap. Per-controller state (session, recorder, text
+    /// replacements, field kind) stays on the service; the engine, curated
+    /// vocabulary and emoji index load once and outlive the controller.
+    private struct SharedEngine {
+        let engine: TypeEngine
+        let curatedVocabulary: CuratedVocabulary?
+    }
+    private static let sharedEngineLock = NSLock()
+    private static var sharedEngineCache: SharedEngine?
+    private static var sharedEmojiSuggester: IcelandicEmojiSuggester??
 
     // MARK: - Queue-confined state (touch ONLY on `queue`)
 
@@ -274,6 +299,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
     /// - Parameter appGroupId: the shared App Group
     ///   (`KeyboardApp.lyklabord.appGroupId`, "group.is.solberg.lyklabord");
     ///   nil disables personal learning entirely (tests).
+    deinit {
+        Self.coldStartLogger.notice(
+            "Autocomplete service deinit (ordinal \(self.coldStartTracker.ordinal, privacy: .public); phys_footprint \(Self.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB)"
+        )
+    }
+
     init(appGroupId: String? = nil, activationStartedAt: TimeInterval? = nil) {
         let createdAt = AutocompleteColdStartTracker.now
         self.serviceCreatedAt = createdAt
@@ -780,6 +811,26 @@ final class LyklabordAutocompleteService: AutocompleteService {
         Self.coldStartLogger.notice(
             "Autocomplete bootstrap started \(queueDelayMs, format: .fixed(precision: 1)) ms after service creation"
         )
+        Self.sharedEngineLock.lock()
+        let cachedShared = Self.sharedEngineCache
+        Self.sharedEngineLock.unlock()
+        if let shared = cachedShared {
+            self.engine = shared.engine
+            curatedVocabulary = shared.curatedVocabulary
+            setupPersonalLearning()
+            let newSession = TypingSession(engine: shared.engine)
+            newSession.fieldKind = fieldKind
+            session = newSession
+            coldStartTracker.engineReady()
+            let ms = (AutocompleteColdStartTracker.now - start) * 1000
+            Self.coldStartSignposter.emitEvent("Engine ready (process cache)")
+            Self.coldStartLogger.notice(
+                "Autocomplete engine ready from process cache in \(ms, format: .fixed(precision: 1)) ms"
+            )
+            scheduleEmojiSuggesterLoad(bundle: bundle)
+            scheduleInflectionLoad()
+            return
+        }
         do {
             guard
                 let enURL = bundle.url(forResource: "en", withExtension: "lex"),
@@ -853,6 +904,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
                 curatedVocabulary = CuratedVocabulary(contentsOf: extraURL)
                 NSLog("[LyklaborÃ°] curated vocabulary loaded (%d words)", curatedVocabulary?.count ?? 0)
             }
+            Self.sharedEngineLock.lock()
+            if Self.sharedEngineCache == nil {
+                Self.sharedEngineCache = SharedEngine(
+                    engine: engine, curatedVocabulary: curatedVocabulary)
+            }
+            Self.sharedEngineLock.unlock()
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
             // Personal learning (M2): resolve the App Group container and
             // load the personal snapshot. Fully graceful — no container,
@@ -907,9 +964,21 @@ final class LyklabordAutocompleteService: AutocompleteService {
             return
         }
         Self.auxiliaryStateQueue.async { [weak self] in
+            Self.sharedEngineLock.lock()
+            let cachedSuggester = Self.sharedEmojiSuggester
+            Self.sharedEngineLock.unlock()
+            if let cachedSuggester {
+                self?.queue.async { [weak self] in
+                    self?.emojiSuggester = cachedSuggester
+                }
+                return
+            }
             let suggester = IcelandicEmojiSuggester(
                 contentsOf: emojiURL,
                 english: bundle.url(forResource: "en-suggestions", withExtension: "json"))
+            Self.sharedEngineLock.lock()
+            if Self.sharedEmojiSuggester == nil { Self.sharedEmojiSuggester = .some(suggester) }
+            Self.sharedEngineLock.unlock()
             if suggester == nil {
                 NSLog("[LyklaborÃ°] Icelandic emoji suggestion index failed to decode")
             }

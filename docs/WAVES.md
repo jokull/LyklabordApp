@@ -15,13 +15,23 @@ architecture in `docs/adr/`. Newest first.
   to the system keyboard on roughly every second presentation; backspace
   after an unwanted autocorrect not restoring the literal; learned literals
   being corrected again days later; no eject on a learned literal.
-- **Fallback**: no crash report or Jetsam entry for the extension; the
-  journal shows the process relaunching within 3 s of a working
-  presentation. The Developer config was a debug-type config loading a
-  10 MB `-Onone` debug dylib per launch. Developer is now release-type with
-  the DEBUG + DEVELOPER_RECORDING conditions kept; the journal gains
-  `processStartToActivationMs` and `footprintMBAtRecord`. Confirmation
-  pending from the test days (unified log needs root on the Mac).
+- **Fallback — cause found the same day**: no crash report or Jetsam entry
+  for the extension; the journal showed the process relaunching within 3 s
+  of a working presentation. The first suspect was the debug-type Developer
+  config (10 MB `-Onone` debug dylib per launch); Developer is now
+  release-type with the DEBUG + DEVELOPER_RECORDING conditions kept, and the
+  journal gained `processStartToActivationMs` and `footprintMBAtRecord`.
+  The new fields on build 29 then showed the real mechanism: phys_footprint
+  25 → 44 → 53 → 55 → 64 MB across six presentations in one process, then a
+  cold relaunch 4 s later — a memory kill at the keyboard-extension limit.
+  Every presentation (new controller per host field) built its own
+  `TypeEngine`, curated vocabulary and emoji index, and the previous ones
+  were not released. The engine, its serial queue, the curated vocabulary
+  and the emoji index are now process-shared (one bootstrap per process;
+  sessions stay per controller); `deinit` probes on the controller and the
+  service log through `is.solberg.lyklabord` so a retained controller is
+  visible in the unified log. Process-start-to-activation measured
+  200–460 ms, so launch time alone was not the kill.
 - **Literal restore** (`revert.scenarios`): of 113 backspace reveals, 60
   deleted into the corrected word and 4 tapped the slot. A second backspace
   now performs one ledgered edit back to the literal; punctuation

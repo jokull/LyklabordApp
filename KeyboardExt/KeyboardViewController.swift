@@ -44,6 +44,15 @@ final class KeyboardViewController: KeyboardInputViewController {
     /// row behaves the same way. Long-press callouts still read the live store.
     private var frecencyEmojis: [String] = []
 
+    /// Lifecycle probe (2026-12-12): iOS hands every host field a new
+    /// controller; if this never logs while the cold-start journal's
+    /// footprint climbs, a controller is being retained.
+    deinit {
+        Self.memoryLogger.notice(
+            "KeyboardViewController deinit; phys_footprint \(LyklabordAutocompleteService.memoryFootprintMB(), format: .fixed(precision: 1), privacy: .public) MB"
+        )
+    }
+
     override func viewDidLoad() {
         // Wave 39 activation boundary. Capture before KeyboardKit/App Group
         // setup so the cold report includes controller work that happens
