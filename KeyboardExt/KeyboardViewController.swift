@@ -422,7 +422,19 @@ final class KeyboardViewController: KeyboardInputViewController {
     }
 
     override func viewWillSetupKeyboardView() {
-        setupKeyboardView { [unowned self] controller in
+        // LEAK FIX (2026-12-12, found with lldb `ptr_refs` on the simulator
+        // extension): the `toolbar:`/`emojiKeyboard:`/`beginSearch` builders
+        // below are escaping closures that SwiftUI keeps alive for as long as
+        // the hosted view tree lives, and the view tree is owned by this
+        // controller. Capturing the strong `controller` parameter inside them
+        // closed a cycle controller → hosting view → closure → controller, so
+        // no KeyboardViewController (or its LyklabordAutocompleteService,
+        // 14 of them were alive after 13 presentations) was ever released and
+        // phys_footprint grew 6–9 MB per presentation until iOS killed the
+        // extension and showed its own keyboard. Nested closures must only
+        // see this unowned alias (same pattern as KeyboardKit's RootView).
+        setupKeyboardView { [unowned self] strongController in
+            unowned let controller = strongController
             // No explicit `layout:` — the default `KeyboardView` init falls
             // back to `services.layoutService.keyboardLayout(for:)`, which
             // is the `DeviceBasedLayoutService` configured with `.icelandic`
@@ -435,7 +447,7 @@ final class KeyboardViewController: KeyboardInputViewController {
             // an autocorrect is armed — env changes re-render the keys in
             // lockstep with the word label (a style-service override lagged one
             // interaction; see DevSpaceContent).
-            SpaceCommitHintContainer(
+            return SpaceCommitHintContainer(
                 autocompleteContext: controller.state.autocompleteContext,
                 keyboardContext: controller.state.keyboardContext
             ) {
