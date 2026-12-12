@@ -818,6 +818,12 @@ final class LyklabordAutocompleteService: AutocompleteService {
             self.engine = shared.engine
             curatedVocabulary = shared.curatedVocabulary
             setupPersonalLearning()
+            // A new field starts from the neutral lane prior, exactly as a
+            // fresh engine did before the engine became process-shared: an
+            // English chat must not lean the next app's Icelandic note.
+            // The personal snapshot, the session overlay (kept words) and
+            // the caches are deliberately carried over.
+            shared.engine.resetLanguagePosterior()
             let newSession = TypingSession(engine: shared.engine)
             newSession.fieldKind = fieldKind
             session = newSession
