@@ -159,6 +159,27 @@ public final class TypeEngine {
         rebuildLemmaLift()
     }
 
+    /// Batch form of `learnSessionWord` (one lemma-lift rebuild for the whole
+    /// batch): the extension replays the explicit events still sitting in the
+    /// uncompacted App Group event log at bootstrap, so a literal the user
+    /// kept yesterday is protected today even when the containing app — the
+    /// only compactor — has not been opened since. Tombstoned words are
+    /// skipped (an ejected word must never resurrect from its own old tap).
+    public func learnSessionWords(_ words: [String]) {
+        var learned = false
+        for word in words where !model.isPersonalTombstoned(word) {
+            model.personal.learnSession(word)
+            learned = true
+        }
+        if learned { rebuildLemmaLift() }
+    }
+
+    /// Whether the personal snapshot has tombstoned `word` (dictionary-editor
+    /// delete / long-press eject).
+    public func isPersonalTombstoned(_ word: String) -> Bool {
+        model.isPersonalTombstoned(word)
+    }
+
     /// Drop the in-session learned overlay (session reset).
     public func clearSessionVocabulary() {
         model.personal.clearSession()
@@ -357,7 +378,10 @@ public final class TypeEngine {
                 && Self.isMidSentence(context: context),
             trace: trace
         )
-        var suggestions = restorePersonalSurfaces(result.suggestions)
+        var suggestions = restorePersonalSurfaces(
+            result.suggestions,
+            typedLowercase: trimmed.first?.isLowercase == true
+                && Self.casingPattern(of: trimmed) == nil)
 
         // Honor the casing of the typed token on the way out (live-session
         // diagnosis 2026-08-19: typing in caps lock, "HESTU" produced
@@ -443,7 +467,19 @@ public final class TypeEngine {
     /// surfaces ("iPhone") are untouched. The typed token's own leading
     /// cap is re-applied by the caller afterwards, so a user who TYPES
     /// "Fyrir" still gets "Fyrir".
-    private func restorePersonalSurfaces(_ suggestions: [Suggestion]) -> [Suggestion] {
+    /// - Parameter typedLowercase: the current token is typed all-lowercase
+    ///   (false for predictions). A personal surface that differs from a
+    ///   NON-restoration candidate (completion or error-class rewrite) ONLY
+    ///   by a leading capital then keeps the typed casing regardless of
+    ///   base-vocabulary status (dogfood 2026-12: "Get tjekkað" offered
+    ///   "Tjekkaðu" — an OOV slang verb learned at sentence starts, where
+    ///   iOS autocap supplied the capital). Lexicon names ("reykjavík") are
+    ///   offered lowercase on lowercase input already. Restoration-only
+    ///   matches ("mideind" → "Miðeind"), mixed-case surfaces ("iPhone")
+    ///   and genuine acronyms are untouched.
+    private func restorePersonalSurfaces(
+        _ suggestions: [Suggestion], typedLowercase: Bool = false
+    ) -> [Suggestion] {
         suggestions.map { suggestion in
             guard let surface = model.personal.displaySurface(of: suggestion.text) else {
                 return suggestion
@@ -462,7 +498,15 @@ public final class TypeEngine {
             let isLeadingCapOnly =
                 !isAllCaps
                 && surface == suggestion.text.prefix(1).uppercased() + suggestion.text.dropFirst()
-            if isLeadingCapOnly, model.isCapArtifactBase(suggestion.text) {
+            // Typed-casing rule (dogfood 2026-12): when the engine is already
+            // CHANGING LETTERS of an all-lowercase token (an error-class
+            // rewrite, not a restoration), a leading cap the personal surface
+            // picked up at sentence starts is a second, unrequested change —
+            // keep the typed casing. Restoration-only matches ("mideind" →
+            // "Miðeind") keep restoring the learned name's cap: there the
+            // surface IS the word the user meant.
+            let typedCasingWins = typedLowercase && !suggestion.isRestoration
+            if isLeadingCapOnly, typedCasingWins || model.isCapArtifactBase(suggestion.text) {
                 return suggestion
             }
             return Suggestion(

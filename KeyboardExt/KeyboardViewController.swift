@@ -1373,6 +1373,25 @@ final class LyklabordActionHandler: KeyboardAction.StandardActionHandler {
                 executeProxyEdit(attach)
             }
         }
+        // Second backspace restores the literal (2026-12): when the previous
+        // backspace revealed an auto-applied correction (reserved slot
+        // showing), this press replaces the whole corrected phrase with the
+        // byte-exact literal instead of deleting one letter of the
+        // correction. Lock-guarded fast path; the edit runs inside this
+        // call's ledger snapshot and the autocomplete pass is still
+        // triggered so the bar refreshes. A third backspace falls through to
+        // KeyboardKit's ordinary delete (the memo is consumed).
+        if gesture == .press, action == .backspace,
+            let restore = lyklabordAutocompleteService?.pendingBackspaceLiteralRestore()
+        {
+            tryTriggerFeedback(for: gesture, on: action)
+            executeProxyEdit(restore)
+            #if DEVELOPER_RECORDING && DEBUG
+            lyklabordAutocompleteService?.noteRecordedLiteralRevert(restore.text)
+            #endif
+            tryPerformAutocomplete(after: gesture, on: action)
+            return
+        }
         super.handle(gesture, on: action, replaced: replaced)
     }
 

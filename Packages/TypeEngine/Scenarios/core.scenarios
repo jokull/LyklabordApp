@@ -1607,11 +1607,17 @@ BACKSPACE
 EXPECT_CONTEXT fyrir
 EXPECT_VERBATIM fyrit
 
-SCENARIO manual correction after backspace does not rearm the rejection
+SCENARIO second backspace restores the literal and does not rearm the rejection
+# 2026-12: the second backspace while the quoted slot shows restores the
+# literal in one edit (revert.scenarios has the full matrix). Deleting into
+# the restored literal and retyping it by hand must still not re-arm the
+# rejected correction.
 T "fyrit "
 BACKSPACE
 EXPECT_VERBATIM fyrit
-# Edit fyrir back to the literal fyrit without tapping the quoted slot.
+BACKSPACE
+EXPECT_CONTEXT fyrit
+EXPECT_NO_AUTOCORRECT
 BACKSPACE
 T t
 EXPECT_CONTEXT fyrit
@@ -1649,12 +1655,15 @@ EXPECT_VERBATIM fyrit
 T a
 EXPECT_NOT_CONTAINS fyrit
 
-SCENARIO a second backspace (deleting into the word) drops the literal slot
+SCENARIO a second backspace restores the literal, a third deletes into it
 T "fyrit "
 BACKSPACE
 EXPECT_VERBATIM fyrit
 BACKSPACE
-EXPECT_NOT_CONTAINS fyrit
+EXPECT_BUFFER "fyrit"
+BACKSPACE
+EXPECT_BUFFER "fyri"
+EXPECT_VERBATIM fyri
 
 SCENARIO the reserved slot tracks the most recent autocorrect commit
 # Typing a second word overwrites the first word's revert memo: the iOS
@@ -1675,3 +1684,39 @@ EXPECT_VERBATIM fyrit
 CURSOR_MOVE start
 CURSOR_MOVE end
 EXPECT_NOT_CONTAINS fyrit
+
+# ============================================================
+# Dogfood wave 2026-12 (kb-log analysis of 1,316 autocorrects): the
+# capitalized mid-sentence proper-noun rule, personal surface casing, and
+# the split half-word discipline. The two device fires that motivated
+# the split gate ("Nevermind" → "Never ind", "lausnefrir" → "laus efrir")
+# came from time-budget-truncated split generation on a Debug device
+# build and are pinned by DogfoodPolicyTests instead.
+# ============================================================
+
+SCENARIO capitalized mid-sentence OOV token with a lone candidate stays as typed
+# "Haneda" (airport) was autocorrected to "Handa" twice; the only
+# candidate had an infinite margin. A capital past a sentence start is
+# the proper-noun signal: offer, never fire on a lone candidate.
+T "Búinn að boarda Haneda"
+EXPECT_CONTAINS Handa
+EXPECT_NO_AUTOCORRECT
+T " "
+EXPECT_LAST_COMMIT Haneda
+
+SCENARIO sentence-initial capitals keep the ordinary rules
+T "Hverbig"
+EXPECT_AUTOCORRECT Hvernig
+
+SCENARIO personal word learned at sentence starts is offered lowercase on lowercase input
+# "Tjekkaðu" was learned capitalized (iOS autocap at a sentence start);
+# typing "tjekkað" mid-sentence must not offer the capital.
+PERSONAL Tjekkaðu 3
+T "Get tjekkað"
+EXPECT_TOP tjekkaðu
+EXPECT_NOT_CONTAINS Tjekkaðu
+
+SCENARIO personal word keeps its cap when the user types the cap
+PERSONAL Tjekkaðu 3
+T "Get Tjekkað"
+EXPECT_TOP Tjekkaðu

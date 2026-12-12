@@ -589,6 +589,24 @@ final class LyklabordAutocompleteService: AutocompleteService {
         }
     }
 
+    /// Second-backspace literal restore (2026-12): consulted by
+    /// `LyklabordActionHandler` on a backspace PRESS before KeyboardKit's own
+    /// one-character delete. When the reserved literal-revert slot is showing
+    /// (the previous backspace revealed an auto-applied correction), the
+    /// returned proxy edit replaces the whole corrected phrase with the
+    /// byte-exact literal — the "undo autocorrect" gesture; nil means an
+    /// ordinary backspace. Same synchronous, lock-guarded fast path as
+    /// `noteLiteralRevertChoice`: the common backspace never touches the
+    /// engine queue. The edit itself runs inside the action handler's ledger
+    /// snapshot, so the session sees it as a self-edit.
+    func pendingBackspaceLiteralRestore() -> RevertInstruction? {
+        guard isLiteralRevertArmed else { return nil }
+        return queue.sync {
+            defer { setLiteralRevertArmed(session?.hasArmedLiteralRevert == true) }
+            return session?.backspaceLiteralRestore()
+        }
+    }
+
     /// Revert-on-continuation decision (layer 4 fallback), consulted by
     /// `LyklabordActionHandler` BEFORE a letter/digit keystroke is
     /// inserted: when the previous keystroke was a '.' that auto-replaced
@@ -987,6 +1005,11 @@ final class LyklabordAutocompleteService: AutocompleteService {
             engine.setPersonalTouch(nil)
             return
         }
+        // Explicit signals the containing app has not compacted yet are
+        // replayed into the session overlay on every (re)load — see
+        // `replayUncompactedExplicitEventsIfChanged`. Runs after the snapshot
+        // decision below so a freshly tombstoned word is skipped.
+        defer { replayUncompactedExplicitEventsIfChanged() }
         let attributes = try? FileManager.default.attributesOfItem(atPath: personalModelURL.path)
         let modified = attributes?[.modificationDate] as? Date
         guard modified != personalModelDate else { return }
@@ -1030,6 +1053,58 @@ final class LyklabordAutocompleteService: AutocompleteService {
             engine.setPersonalVocabulary(combinedVocabulary(personal: nil))
             engine.setPersonalTouch(nil)
             NSLog("[LyklaborÃ°] personal model load failed: %@", String(describing: error))
+        }
+    }
+
+    /// Modification date of the event log at the last replay; nil = never.
+    private var eventLogReplayDate: Date?
+    /// Replay bounds: the log only grows until the app compacts it, so cap
+    /// what one bootstrap is willing to parse (file size) and learn (events).
+    private static let eventLogReplayMaxBytes = 4 * 1024 * 1024
+    private static let eventLogReplayMaxEvents = 4000
+
+    /// Learning persistence without the containing app (2026-12 dogfood:
+    /// `tjekkað` kept via the verbatim slot on Dec 7 was force-corrected
+    /// again on Dec 9; `klst` restored Nov 24, corrected Dec 4). Explicit
+    /// signals (`wordTapped`, `correctionReverted`) sit in the App Group event
+    /// log until the app is foregrounded and compacts them into the model —
+    /// which can be weeks. Replay them into the engine's session overlay so a
+    /// literal the user kept yesterday is protected today. Read-only and
+    /// coordinated (the app owns truncation; never consume the log here),
+    /// skipped unless the log changed since the last replay, bounded by size
+    /// and event count, and tombstone-aware (`learnSessionWords`) so an
+    /// ejected word never resurrects from its own earlier tap. Runs on the
+    /// engine queue alongside the snapshot load, off the first-keystroke path.
+    private func replayUncompactedExplicitEventsIfChanged() {
+        guard let engine, let eventLogURL else { return }
+        let attributes = try? FileManager.default.attributesOfItem(atPath: eventLogURL.path)
+        guard let modified = attributes?[.modificationDate] as? Date else { return }
+        guard modified != eventLogReplayDate else { return }
+        eventLogReplayDate = modified
+        if let size = attributes?[.size] as? NSNumber, size.intValue > Self.eventLogReplayMaxBytes {
+            NSLog("[LyklaborÃ°] event log too large to replay (%d bytes); open the app to compact", size.intValue)
+            return
+        }
+        do {
+            let result = try CoordinatedFileAccess.coordinateRead(at: eventLogURL) { url in
+                try EventLog(url: url).read()
+            }
+            var seen = Set<String>()
+            var words: [String] = []
+            for logged in result.events.suffix(Self.eventLogReplayMaxEvents) {
+                let word: String?
+                switch logged.event {
+                case .wordTapped(let tapped): word = tapped
+                case .correctionReverted(let original, _): word = original
+                default: word = nil
+                }
+                guard let word, EventLog.isLearnableWord(word), seen.insert(word).inserted else { continue }
+                words.append(word)
+            }
+            engine.learnSessionWords(words)
+            NSLog("[LyklaborÃ°] replayed %d uncompacted explicit learn events", words.count)
+        } catch {
+            NSLog("[LyklaborÃ°] event log replay failed: %@", String(describing: error))
         }
     }
 

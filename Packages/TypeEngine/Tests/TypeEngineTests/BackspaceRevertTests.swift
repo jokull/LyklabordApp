@@ -317,16 +317,18 @@ final class BackspaceRevertTests: XCTestCase {
 
         d.backspace()
         d.tap("hestr")
-        // The revert is the SAME rejection signal as revert-on-continuation:
-        // a correctionReverted event, NOT a wordCommitted/wordTapped (the
-        // restored literal is not force-learned as a real word).
+        // The revert is the rejection signal (correctionReverted) AND — 2026-12
+        // decision — an explicit learn of the restored literal (wordTapped),
+        // never a plain wordCommitted. See `revertToLiteral`.
         let after = Array(d.events.dropFirst())
-        XCTAssertEqual(after.count, 1, "unexpected extra events: \(after)")
+        XCTAssertEqual(after.count, 2, "unexpected events: \(after)")
         guard case .correctionReverted(let original, let applied) = after.first else {
             return XCTFail("expected correctionReverted, got \(after)")
         }
         XCTAssertEqual(original, "hestr")
         XCTAssertEqual(applied, "hestur")
+        XCTAssertEqual(after.last, .wordTapped(word: "hestr"))
+        XCTAssertTrue(d.session.engine.isPersonalLearnedWord("hestr"))
     }
 
     func testRevertSuppressesImmediateReCorrection() {
