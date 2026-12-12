@@ -31,7 +31,17 @@ architecture in `docs/adr/`. Newest first.
   sessions stay per controller); `deinit` probes on the controller and the
   service log through `is.solberg.lyklabord` so a retained controller is
   visible in the unified log. Process-start-to-activation measured
-  200–460 ms, so launch time alone was not the kill.
+  200–460 ms, so launch time alone was not the kill. With the engine shared
+  the footprint STILL climbed (22 → 35 → 48 → 54 MB, no deinit event in
+  the new lifecycle journal), so the controllers were retained: the
+  keyboard view builder's nested closures (toolbar, emoji keyboard,
+  beginSearch, eject affordance) captured the builder's strong `controller`
+  parameter, SwiftUI keeps those closures alive with the hosted view tree,
+  and the controller owns that tree. Found with lldb `ptr_refs` in the
+  simulator (14 live services after 13 presentations); fixed by aliasing
+  the controller as unowned in the builder. After: controller and service
+  deinit within 15 ms of dismissal, footprint flat. Same symptom as
+  KeyboardKit issue #697, never fixed upstream.
 - **Literal restore** (`revert.scenarios`): of 113 backspace reveals, 60
   deleted into the corrected word and 4 tapped the slot. A second backspace
   now performs one ledgered edit back to the literal; punctuation
